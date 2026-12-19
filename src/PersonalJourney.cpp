@@ -39,6 +39,7 @@
 #include <cmath>
 #include <cstring>
 #include <deque>
+#include <set>
 #include <mutex>
 #include <random>
 #include <sstream>
@@ -89,6 +90,7 @@ namespace
         uint32 giver = 0, ender = 0, target = 0, count = 0, zone = 0;
         std::string title, text, objective, progress, done;
         std::vector<QuestPOI> poi;   // where the map shows it; worked out again on every Apply
+        std::vector<uint32> rewards; // the three items to choose from
     };
 
     struct JPlayer
@@ -118,7 +120,10 @@ namespace
     std::vector<Prey> g_prey;                                         // every spawn that may be hunted
     std::unordered_map<uint32, std::vector<uint32>> g_loot;           // loot id -> common plain items
     std::unordered_map<uint32, uint32> g_mapArea;                     // zone -> its WorldMapArea id
-    uint32 g_nextShell[J_TYPES] = {};                                 // round robin: the client caches a quest's map areas
+    uint32 g_nextShell[J_TYPES] = {};
+    struct Lent { uint32 giver = 0, ender = 0; std::set<ObjectGuid::LowType> holders; std::vector<QuestPOI> poi; };
+    std::unordered_map<uint32, Lent> g_lent;                          // shell -> who holds it, the owner's party included
+    std::vector<uint32> g_gear;                                       // weapons and armour that drop somewhere                                 // round robin: the client caches a quest's map areas
     std::mutex g_doneLock;
     std::vector<Done> g_done;                                         // filled by worker threads
     std::mt19937 g_rng{ std::random_device{}() };
@@ -504,7 +509,7 @@ namespace
         for (uint32 i = 0; i < g_cfg.shellsPerType; ++i)
         {
             uint32 id = first + (g_nextShell[kind] + i) % g_cfg.shellsPerType;
-            if (!g_shellOwner.count(id) && sObjectMgr->GetQuestTemplate(id))
+            if (!g_shellOwner.count(id) && !g_lent.count(id) && sObjectMgr->GetQuestTemplate(id))
             {
                 g_nextShell[kind] = (id - first + 1) % g_cfg.shellsPerType;
                 return id;
@@ -536,6 +541,81 @@ namespace
     {
         uint32 m = p->GetLevel() * g_cfg.moneyPerLevel;
         return int32(type == J_TALK ? m * 2 / 3 : type == J_BOUNTY ? m * 3 : m);
+    }
+
+    // ---- rewards ----------------------------------------------------------------------------------------------
+
+    // the best armour the hero can wear, by skill: CoA's own classes are covered without a table
+    uint32 ArmourKind(Player* p)
+    {
+        if (p->HasSkill(SKILL_PLATE_MAIL)) return ITEM_SUBCLASS_ARMOR_PLATE;
+        if (p->HasSkill(SKILL_MAIL)) return ITEM_SUBCLASS_ARMOR_MAIL;
+        if (p->HasSkill(SKILL_LEATHER)) return ITEM_SUBCLASS_ARMOR_LEATHER;
+        return ITEM_SUBCLASS_ARMOR_CLOTH;
+    }
+
+    bool Fits(Player* p, ItemTemplate const* t, uint32 quality, uint32 armour)
+    {
+        if (t->Quality != quality || !t->InventoryType)
+            return false;
+        uint32 lvl = p->GetLevel();
+        if (t->RequiredLevel > lvl || (lvl >= 6 && t->RequiredLevel + 5 < lvl) || (lvl < 6 && t->ItemLevel > lvl + 5))
+            return false;
+        if ((t->AllowableClass & p->getClassMask()) == 0 || (t->AllowableRace & p->getRaceMask()) == 0)
+            return false;
+        if (t->Class == ITEM_CLASS_WEAPON)
+        {
+            if (t->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE || t->SubClass == ITEM_SUBCLASS_WEAPON_EXOTIC ||
+                t->SubClass == ITEM_SUBCLASS_WEAPON_EXOTIC2 || t->SubClass == ITEM_SUBCLASS_WEAPON_MISC ||
+                t->SubClass == ITEM_SUBCLASS_WEAPON_SPEAR)
+                return false;
+        }
+        else if (t->SubClass >= ITEM_SUBCLASS_ARMOR_CLOTH && t->SubClass <= ITEM_SUBCLASS_ARMOR_PLATE && t->SubClass != armour)
+            return false;
+        uint32 skill = t->GetSkill();
+        return !skill || p->HasSkill(skill);
+    }
+
+    // Three things to choose from: gear for this hero's class and level, of a quality the task deserves.
+    std::vector<uint32> PickRewards(Player* p, uint8 type)
+    {
+        static uint32 const odds[4][4] = { { 55, 40, 5, 0 }, { 25, 55, 17, 3 }, { 25, 55, 17, 3 }, { 0, 40, 45, 15 } };
+        uint32 const* o = odds[type < J_TYPES ? type : 0];
+        uint32 roll = Rand(1, 100), quality = ITEM_QUALITY_NORMAL;
+        for (uint32 q = 0, acc = 0; q < 4; ++q)
+            if (roll <= (acc += o[q])) { quality = ITEM_QUALITY_NORMAL + q; break; }
+        uint32 armour = ArmourKind(p);
+        std::vector<uint32> out;
+        // the rolled quality first; a lower one, then a higher one, where nothing fits
+        for (uint32 q : { quality, quality - 1, quality + 1, quality - 2 })
+        {
+            if (q < ITEM_QUALITY_NORMAL || q > ITEM_QUALITY_EPIC || out.size() >= 3)
+                continue;
+            std::vector<ItemTemplate const*> fit;
+            for (uint32 id : g_gear)
+                if (ItemTemplate const* t = sObjectMgr->GetItemTemplate(id))
+                    if (Fits(p, t, q, armour))
+                        fit.push_back(t);
+            std::shuffle(fit.begin(), fit.end(), g_rng);
+            for (ItemTemplate const* t : fit)
+            {
+                if (out.size() >= 3)
+                    break;
+                bool sameSlot = std::any_of(out.begin(), out.end(), [&](uint32 o)
+                    { return sObjectMgr->GetItemTemplate(o)->InventoryType == t->InventoryType; });
+                if (!sameSlot)
+                    out.push_back(t->ItemId);
+            }
+        }
+        // supplies where no gear fits: a healing potion, a mana potion, food
+        uint32 lvl = p->GetLevel();
+        uint32 const heal = lvl >= 55 ? 22829 : lvl >= 45 ? 13446 : lvl >= 35 ? 3928 : lvl >= 21 ? 1710 : lvl >= 12 ? 929 : lvl >= 3 ? 858 : 118;
+        uint32 const mana = lvl >= 49 ? 13444 : lvl >= 41 ? 13443 : lvl >= 31 ? 6149 : lvl >= 22 ? 3827 : lvl >= 14 ? 3385 : 2455;
+        uint32 const food = lvl >= 45 ? 8950 : lvl >= 35 ? 4601 : lvl >= 25 ? 4544 : lvl >= 15 ? 4542 : lvl >= 5 ? 4541 : 4540;
+        for (uint32 id : { heal, mana, food })
+            if (out.size() < 3 && sObjectMgr->GetItemTemplate(id))
+                out.push_back(id);
+        return out;
     }
 
     // ---- the map ----------------------------------------------------------------------------------------------
@@ -615,7 +695,6 @@ namespace
     // Answers the client's map query for a journey quest; every other quest as the core would.
     void SendPoi(Player* p, std::vector<uint32> const& ids)
     {
-        auto jp = g_players.find(p->GetGUID().GetCounter());
         WorldPacket data(SMSG_QUEST_POI_QUERY_RESPONSE, 4 + 8 * ids.size());
         data << uint32(ids.size());
         for (uint32 id : ids)
@@ -624,8 +703,9 @@ namespace
             std::vector<QuestPOI> const* list = nullptr;
             if (slot < MAX_QUEST_LOG_SIZE && p->GetQuestSlotQuestId(slot) == id)
             {
-                if (jp != g_players.end() && jp->second.q.shell == id)
-                    list = &jp->second.q.poi;
+                auto l = g_lent.find(id);
+                if (l != g_lent.end())
+                    list = &l->second.poi;
                 else if (!IsShell(id))
                     list = sObjectMgr->GetQuestPOIVector(id);
             }
@@ -652,6 +732,13 @@ namespace
             return;
         QuestAccess::Of(q)->Fill(j, MoneyFor(p, j.type));
         Quest* m = const_cast<Quest*>(q);
+        for (uint32 i = 0; i < 3; ++i)
+        {
+            uint32 item = i < j.rewards.size() ? j.rewards[i] : 0;
+            m->RewardChoiceItemId[i] = item;
+            m->RewardChoiceItemCount[i] = item ? std::max<uint32>(1, std::min<uint32>(5, item == 4540 || item == 4541 || item == 4542 ||
+                item == 4544 || item == 4601 || item == 8950 ? 5 : (sObjectMgr->GetItemTemplate(item)->Class == ITEM_CLASS_CONSUMABLE ? 3 : 1))) : 0;
+        }
         if (j.type == J_KILL || j.type == J_BOUNTY)
         {
             m->RequiredNpcOrGo[0] = int32(j.target);
@@ -663,17 +750,33 @@ namespace
             m->RequiredItemCount[0] = j.count;
         }
         g_shellOwner[j.shell] = p->GetGUID().GetCounter();
+        Lent& l = g_lent[j.shell];
+        l.giver = j.giver; l.ender = j.ender; l.poi = j.poi;
+        l.holders.insert(p->GetGUID().GetCounter());
         Relate(j.giver, j.ender, j.shell, true);
         p->PlayerTalkClass->SendQuestQueryResponse(q);
         PlayerAccess::Marks(p);
     }
 
-    void Release(JPlayer& jp)
+    // One hero lets go of a shell; the last one hands it back. Party members who took it keep it until then.
+    void Drop(uint32 shell, ObjectGuid::LowType guid)
+    {
+        auto it = g_lent.find(shell);
+        if (it == g_lent.end())
+            return;
+        it->second.holders.erase(guid);
+        if (!it->second.holders.empty())
+            return;
+        Relate(it->second.giver, it->second.ender, shell, false);
+        g_lent.erase(it);
+    }
+
+    void Release(JPlayer& jp, ObjectGuid::LowType owner)
     {
         if (jp.q.shell)
         {
-            Relate(jp.q.giver, jp.q.ender, jp.q.shell, false);
             g_shellOwner.erase(jp.q.shell);
+            Drop(jp.q.shell, owner);
         }
         jp.q = JQuest();
         jp.state = S_NONE;
@@ -693,13 +796,16 @@ namespace
         for (std::string const& l : jp.story)
             story += l + "\n";
         JQuest const& q = jp.q;
+        std::string rewards;
+        for (uint32 r : q.rewards)
+            rewards += (rewards.empty() ? "" : ",") + std::to_string(r);
         uint8 state = jp.state == S_ACTIVE ? S_ACTIVE : S_NONE;
         CharacterDatabase.Execute("REPLACE INTO `character_personal_journey` (`guid`, `enabled`, `state`, `type`, `shell`, "
-                                  "`giver`, `ender`, `target`, `count`, `zone`, `title`, `text`, `objective`, `progress`, `done`, `story`) "
-                                  "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, '{}', '{}', '{}', '{}', '{}', '{}')",
+                                  "`giver`, `ender`, `target`, `count`, `zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`) "
+                                  "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', '{}')",
                                   guid, jp.enabled ? 1 : 0, state, q.type, state == S_ACTIVE ? q.shell : 0, q.giver, q.ender,
                                   q.target, q.count, q.zone, Esc(q.title), Esc(q.text), Esc(q.objective), Esc(q.progress),
-                                  Esc(q.done), Esc(story));
+                                  Esc(q.done), Esc(story), rewards);
     }
 
     void Load(Player* p)
@@ -708,7 +814,7 @@ namespace
         JPlayer& jp = g_players[guid];
         jp = JPlayer();
         QueryResult r = CharacterDatabase.Query("SELECT `enabled`, `state`, `type`, `shell`, `giver`, `ender`, `target`, `count`, "
-                                                "`zone`, `title`, `text`, `objective`, `progress`, `done`, `story` "
+                                                "`zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards` "
                                                 "FROM `character_personal_journey` WHERE `guid` = {}", guid);
         if (!r)
             return;
@@ -732,6 +838,10 @@ namespace
         for (std::string l; std::getline(st, l);)
             if (!l.empty())
                 jp.story.push_back(l);
+        std::istringstream rw(f[15].Get<std::string>());
+        for (std::string r; std::getline(rw, r, ',');)
+            if (uint32 id = uint32(std::strtoul(r.c_str(), nullptr, 10)); id && sObjectMgr->GetItemTemplate(id))
+                q.rewards.push_back(id);
         auto owner = g_shellOwner.find(q.shell);
         bool mine = owner == g_shellOwner.end() || owner->second == guid;
         if (state == S_ACTIVE && q.shell && mine && p->GetQuestStatus(q.shell) != QUEST_STATUS_NONE)
@@ -808,6 +918,7 @@ namespace
         if (q.title.size() > 60)
             q.title.resize(60);
         Fallback(q, q.type, jp.pGiverName, c);
+        q.rewards = PickRewards(p, q.type);
         Offer(p, jp, q);
     }
 
@@ -894,7 +1005,7 @@ namespace
                 bool away = p->GetMapId() != jp.offerMap || p->GetDistance2d(jp.offerX, jp.offerY) > 150.0f;
                 if (away || now - jp.offeredAt > time_t(g_cfg.offerSeconds))
                 {
-                    Release(jp);
+                    Release(jp, guid);
                     jp.nextTry = now + 20;
                     PlayerAccess::Marks(p);
                 }
@@ -949,6 +1060,17 @@ namespace
                 g_loot[f[0].Get<uint32>()].push_back(f[1].Get<uint32>());
             } while (r->NextRow());
         }
+        g_gear.clear();
+        if (QueryResult r = WorldDatabase.Query(
+                "SELECT it.`entry` FROM `item_template` it WHERE it.`class` IN (2, 4) AND it.`Quality` BETWEEN 1 AND 4 "
+                "AND it.`InventoryType` > 0 AND it.`entry` IN (SELECT `Item` FROM `reference_loot_template` UNION "
+                "SELECT `Item` FROM `creature_loot_template` UNION SELECT `Item` FROM `gameobject_loot_template` UNION "
+                "SELECT `Item` FROM `item_loot_template`)"))
+        {
+            do
+                g_gear.push_back(r->Fetch()[0].Get<uint32>());
+            while (r->NextRow());
+        }
         g_mapArea.clear();
         if (QueryResult r = WorldDatabase.Query(
                 "SELECT qt.`QuestSortID`, qp.`WorldMapAreaId`, COUNT(*) AS n FROM `quest_poi` qp JOIN `quest_template` qt "
@@ -970,8 +1092,8 @@ namespace
                 g_shellOwner[f[1].Get<uint32>()] = f[0].Get<uint32>();
             } while (r->NextRow());
         }
-        LOG_INFO("server.loading", ">> Personal Journey: {} quest givers to visit, {} spawns to hunt, {} loot tables to gather from, {} shells lent.",
-                 g_givers.size(), g_prey.size(), g_loot.size(), g_shellOwner.size());
+        LOG_INFO("server.loading", ">> Personal Journey: {} quest givers to visit, {} spawns to hunt, {} loot tables to gather from, {} pieces of gear to reward, {} shells lent.",
+                 g_givers.size(), g_prey.size(), g_loot.size(), g_gear.size(), g_shellOwner.size());
     }
 
     void LoadConfig()
@@ -1047,9 +1169,6 @@ public:
         Player* p = session ? session->GetPlayer() : nullptr;
         if (!p || !p->IsInWorld())
             return true;
-        auto jp = g_players.find(p->GetGUID().GetCounter());
-        if (jp == g_players.end() || !jp->second.q.shell)
-            return true;
         WorldPacket copy(packet);
         uint32 count = 0;
         copy >> count;
@@ -1063,7 +1182,7 @@ public:
             if (std::find(ids.begin(), ids.end(), id) != ids.end())
                 continue;
             ids.push_back(id);
-            mine = mine || id == jp->second.q.shell;
+            mine = mine || g_lent.count(id);
         }
         if (!mine)
             return true;
@@ -1094,9 +1213,13 @@ public:
         if (it == g_players.end())
             return;
         if (it->second.state == S_ACTIVE)
-            Relate(it->second.q.giver, it->second.q.ender, it->second.q.shell, false);   // the shell stays his
+        {
+            auto l = g_lent.find(it->second.q.shell);
+            if (l == g_lent.end() || l->second.holders.size() <= 1)   // party members still need the turn-in
+                Relate(it->second.q.giver, it->second.q.ender, it->second.q.shell, false);   // the shell stays his
+        }
         else
-            Release(it->second);
+            Release(it->second, it->first);
         g_players.erase(it);
     }
 
@@ -1113,7 +1236,13 @@ public:
         if (IsShell(id))
         {
             auto it = g_shellOwner.find(id);
-            return it != g_shellOwner.end() && it->second == player->GetGUID().GetCounter();
+            if (it == g_shellOwner.end())
+                return false;
+            if (it->second == player->GetGUID().GetCounter())
+                return true;
+            // shared in a party: anyone grouped with its owner may take it too
+            Player* owner = ObjectAccessor::FindPlayerByLowGUID(it->second);
+            return owner && player->IsInSameGroupWith(owner);
         }
         return !(g_cfg.enabled && g_cfg.hideStandard && Journeying(player));
     }
@@ -1124,7 +1253,12 @@ public:
             return;
         auto it = g_players.find(player->GetGUID().GetCounter());
         if (it == g_players.end() || it->second.q.shell != quest->GetQuestId())
+        {
+            auto l = g_lent.find(quest->GetQuestId());   // a party member took the owner's task
+            if (l != g_lent.end())
+                l->second.holders.insert(player->GetGUID().GetCounter());
             return;
+        }
         it->second.state = S_ACTIVE;
         Save(it->first, it->second);
     }
@@ -1135,8 +1269,11 @@ public:
             return;
         auto it = g_players.find(player->GetGUID().GetCounter());
         if (it == g_players.end() || it->second.q.shell != questId)
+        {
+            Drop(questId, player->GetGUID().GetCounter());
             return;
-        Release(it->second);   // dropping it is turning it down: a new one comes after a while
+        }
+        Release(it->second, it->first);   // dropping it is turning it down: a new one comes after a while
         it->second.nextTry = GameTime::GetGameTime().count() + g_cfg.declineSeconds;
         Save(it->first, it->second);
         PlayerAccess::Marks(player);
@@ -1148,12 +1285,15 @@ public:
             return;
         auto it = g_players.find(player->GetGUID().GetCounter());
         if (it == g_players.end() || it->second.q.shell != quest->GetQuestId())
+        {
+            Drop(quest->GetQuestId(), player->GetGUID().GetCounter());
             return;
+        }
         JPlayer& jp = it->second;
         jp.story.push_back(jp.q.title + ": " + jp.q.objective);
         while (jp.story.size() > 6)
             jp.story.pop_front();
-        Release(jp);
+        Release(jp, it->first);
         jp.nextTry = GameTime::GetGameTime().count() + 4;   // the next chapter follows soon, often from the same hands
         jp.lastGiver = 0;
         Save(it->first, jp);
@@ -1223,7 +1363,7 @@ public:
         if (!jp)
             return true;
         if (jp->state != S_ACTIVE)
-            Release(*jp);
+            Release(*jp, handler->GetSession()->GetPlayer()->GetGUID().GetCounter());
         jp->enabled = false;
         Save(handler->GetSession()->GetPlayer()->GetGUID().GetCounter(), *jp);
         handler->SendSysMessage("|cffe6c35c[Journey]|r The usual tasks are back. A journey task you hold stays in your log.");
@@ -1242,7 +1382,7 @@ public:
             handler->SendSysMessage("|cffe6c35c[Journey]|r Finish or abandon the task you hold first.");
             return true;
         }
-        Release(*jp);
+        Release(*jp, handler->GetSession()->GetPlayer()->GetGUID().GetCounter());
         jp->nextTry = 0;
         PlayerAccess::Marks(handler->GetSession()->GetPlayer());
         handler->SendSysMessage("|cffe6c35c[Journey]|r Someone near you will think of something else.");

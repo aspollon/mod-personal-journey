@@ -14,6 +14,10 @@ the story so far. One task at a time; finish it and the next chapter follows, of
 - **Gather**: bring things those creatures carry.
 - **Bounty** (from level 10): bring down one strong, elite foe nearby; better paid, and best done with friends.
 
+Every journey task can be shared: a party member gets the same task and you do it together.
+
+Each task offers three rewards to choose from, besides money and experience: gear for your class and level (the armour you wear best, weapons you can use), white to epic - bounties more often blue or purple - or supplies where nothing fits.
+
 The world map marks where the creatures live and where to turn the task in, as with any quest.
 
 After a message comes other work where there is any, so the journey does not turn into a postal round.
