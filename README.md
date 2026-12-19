@@ -27,6 +27,17 @@ Who gives what fits their role: a guard sends you to fight, a farmer rather asks
 is possible (people near, creatures around, people elsewhere); the model only chooses among it and writes the words.
 Money and experience are the server's. Without a language model, or when it is busy, the task comes in plain wording.
 
+## Free talk
+
+Quest givers and townsfolk have *Let's talk* in their window (vendors, trainers, bankers, flight masters, innkeepers
+and the like do not: they are there for their service). The game asks what you say; the NPC answers in the window and
+aloud, in character, and remembers the last few lines. At the first talk the language model invents who the NPC is -
+manner, past, what they do now - and that stays for good. A quest giver can think of a task when you ask for work, or
+of another one when you tell him his is too far or too hard. Silent townsfolk become clickable for it
+(`PersonalJourney.Talk.*`). With Companion Voice the NPC speaks in a voice of their people and sex.
+
+Free talk works whether or not your own journey is on; tasks out of it only come while it is.
+
 ## The button
 
 The client add-on `PersonalJourney` (AFK Realm copies it into the client) puts a map button on the minimap ring:

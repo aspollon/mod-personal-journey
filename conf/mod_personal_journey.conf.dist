@@ -62,6 +62,23 @@ PersonalJourney.BountyMinLevel = 10
 PersonalJourney.ExploreDistance = 1500
 PersonalJourney.ExploreReach = 35
 
+#    PersonalJourney.Talk.Enable
+#    PersonalJourney.Talk.Guards
+#    PersonalJourney.Talk.Townsfolk
+#    PersonalJourney.Talk.MaxTokens
+#        Description: Free talk: "Let's talk" in the window of quest givers and townsfolk (never of vendors, trainers,
+#                     bankers, flight masters, innkeepers and other services). The game's own input box asks what you
+#                     say; they answer in the window and aloud, in character. At the first talk the model invents who
+#                     the NPC is, and that stays. A quest giver may think of a task, or of another one when you turn
+#                     his down. Guards: guards talk too. Townsfolk: silent townsfolk (no window of their own) become
+#                     clickable for it. MaxTokens: the longest answer.
+#        Default:     1, 1, 1, 220
+
+PersonalJourney.Talk.Enable = 1
+PersonalJourney.Talk.Guards = 1
+PersonalJourney.Talk.Townsfolk = 1
+PersonalJourney.Talk.MaxTokens = 220
+
 #    PersonalJourney.HeirloomEvery
 #    PersonalJourney.HeirloomBountyChance
 #        Description: Every so many finished journey tasks a chapter closes: the quest giver tells of an heirloom of
