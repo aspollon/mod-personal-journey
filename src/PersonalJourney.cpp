@@ -44,6 +44,7 @@
 #include <random>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using namespace Acore::ChatCommands;
@@ -1075,15 +1076,20 @@ namespace
             } while (r->NextRow());
         }
         g_gear.clear();
-        if (QueryResult r = WorldDatabase.Query(
-                "SELECT it.`entry` FROM `item_template` it WHERE it.`class` IN (2, 4) AND it.`Quality` BETWEEN 1 AND 4 "
-                "AND it.`InventoryType` > 0 AND it.`entry` IN (SELECT `Item` FROM `reference_loot_template` UNION "
-                "SELECT `Item` FROM `creature_loot_template` UNION SELECT `Item` FROM `gameobject_loot_template` UNION "
-                "SELECT `Item` FROM `item_loot_template`)"))
         {
-            do
-                g_gear.push_back(r->Fetch()[0].Get<uint32>());
-            while (r->NextRow());
+            // Every item some loot table drops, read table by table: an IN (... UNION ...) subquery ran for hours.
+            std::unordered_set<uint32> drops;
+            for (char const* table : { "reference_loot_template", "creature_loot_template", "gameobject_loot_template",
+                                       "item_loot_template" })
+                if (QueryResult r = WorldDatabase.Query("SELECT DISTINCT `Item` FROM `{}`", table))
+                    do
+                        drops.insert(r->Fetch()[0].Get<uint32>());
+                    while (r->NextRow());
+            for (uint32 id : drops)
+                if (ItemTemplate const* t = sObjectMgr->GetItemTemplate(id))
+                    if ((t->Class == ITEM_CLASS_WEAPON || t->Class == ITEM_CLASS_ARMOR) && t->Quality >= ITEM_QUALITY_NORMAL &&
+                        t->Quality <= ITEM_QUALITY_EPIC && t->InventoryType)
+                        g_gear.push_back(id);
         }
         g_mapArea.clear();
         if (QueryResult r = WorldDatabase.Query(
