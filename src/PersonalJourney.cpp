@@ -28,6 +28,7 @@
 #include "MapMgr.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "PathGenerator.h"
 #include "Opcodes.h"
 #include "WorldPacket.h"
 #include "Player.h"
@@ -273,6 +274,23 @@ namespace
         return best;
     }
 
+    // Can the hero get there on foot? Inside his own zone, yes. Into another zone only where the navigation mesh finds
+    // a way that is not much longer than the straight line: a mountain range or the sea between says no.
+    bool Reachable(Player* p, uint16 map, float x, float y, float z)
+    {
+        if (sMapMgr->GetZoneId(PHASEMASK_NORMAL, map, x, y, z) == p->GetZoneId())
+            return true;
+        PathGenerator path(p);
+        path.SetPathLengthLimit(std::max(200.0f, p->GetDistance2d(x, y) * 2.5f));
+        if (!path.CalculatePath(x, y, z, false) || !(path.GetPathType() & PATHFIND_NORMAL))
+            return false;
+        Movement::PointsArray const& pts = path.GetPath();
+        float len = 0.0f;
+        for (size_t i = 1; i < pts.size(); ++i)
+            len += (pts[i] - pts[i - 1]).length();
+        return len <= p->GetDistance2d(x, y) * 2.5f + 50.0f;
+    }
+
     // Hunting grounds come from the spawn table, not from what happens to be loaded around a town.
     std::vector<Choice> HuntChoices(Player* p, bool elite)
     {
@@ -302,9 +320,12 @@ namespace
         // the level window may be off where World Journey rescales a zone: then simply the nearest
         std::sort(near.begin(), near.end(), [](Near const& a, Near const& b) { return a.d < b.d; });
         std::vector<Choice> out;
+        uint32 tries = 0;   // each look at the navigation mesh costs a little
         for (Near const& n : near)
         {
             if ((anyFits && !n.fits) || std::any_of(out.begin(), out.end(), [&](Choice const& o) { return o.entry == n.s->entry; }))
+                continue;
+            if (++tries > 40 || !Reachable(p, n.s->map, n.s->x, n.s->y, n.s->z))
                 continue;
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(n.s->entry);
             out.push_back({ n.s->entry, 0, t->Name, PlaceOf(n.s->map, n.s->x, n.s->y, n.s->z) });
@@ -360,6 +381,8 @@ namespace
         {
             if (std::any_of(out.begin(), out.end(), [&](Choice const& o) { return o.entry == s->entry; }))
                 continue;
+            if (!Reachable(p, s->map, s->x, s->y, s->z))
+                continue;
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s->entry);
             std::string who = t->Name + (t->SubName.empty() ? "" : " <" + t->SubName + ">");
             out.push_back({ s->entry, 0, who, PlaceOf(s->map, s->x, s->y, s->z) });
@@ -388,8 +411,9 @@ namespace
         {
             Spot const& s = spots[i];
             uint32 area = sMapMgr->GetAreaId(PHASEMASK_NORMAL, s.map, s.x, s.y, s.z);
-            if (!area || !seen.insert(area).second || AreaName(area).empty())
+            if (!area || seen.count(area) || AreaName(area).empty() || !Reachable(p, s.map, s.x, s.y, s.z))
                 continue;
+            seen.insert(area);
             Choice c;
             c.entry = area;
             c.name = PlaceOf(s.map, s.x, s.y, s.z);
