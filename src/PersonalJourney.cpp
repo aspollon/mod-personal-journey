@@ -67,6 +67,8 @@ namespace
         float huntRadius = 900.0f;
         float bountyRadius = 1500.0f;
         uint32 bountyMinLevel = 10;
+        uint32 heirloomEvery = 12;     // every so many finished tasks the chapter closes with an heirloom
+        uint32 heirloomBountyPct = 3;
         float talkMin = 120.0f;
         float talkMax = 1200.0f;
         uint32 declineSeconds = 60;
@@ -100,6 +102,8 @@ namespace
         uint8 state = S_NONE;
         JQuest q;
         std::deque<std::string> story;   // the last quests, one line each, newest last
+        uint32 finished = 0;             // journey tasks done in all
+        bool pHeirloom = false;          // the task being written closes a chapter with an heirloom
         time_t nextTry = 0, offeredAt = 0;
         uint32 lastGiver = 0, genId = 0, offerMap = 0;
         uint8 lastType = 255;
@@ -126,7 +130,8 @@ namespace
     uint32 g_nextShell[J_TYPES] = {};
     struct Lent { uint32 giver = 0, ender = 0; std::set<ObjectGuid::LowType> holders; std::vector<QuestPOI> poi; };
     std::unordered_map<uint32, Lent> g_lent;                          // shell -> who holds it, the owner's party included
-    std::vector<uint32> g_gear;                                       // weapons and armour that drop somewhere                                 // round robin: the client caches a quest's map areas
+    std::vector<uint32> g_gear;                                       // weapons and armour that drop somewhere
+    std::vector<uint32> g_heirlooms;                                  // the game's heirlooms (account-bound, they grow)                                 // round robin: the client caches a quest's map areas
     std::mutex g_doneLock;
     std::vector<Done> g_done;                                         // filled by worker threads
     std::mt19937 g_rng{ std::random_device{}() };
@@ -450,6 +455,10 @@ namespace
             if (type == J_COLLECT) s << " (carried by " << choices[i].where << ")";
             s << "\n";
         }
+        if (jp.pHeirloom)
+            s << "This task closes a long chapter of the hero's journey. The quest giver has an heirloom that has been in their"
+                 " family for generations (or one their family lost, which this task brings back) and, in thanks for all the"
+                 " hero has done, will hand it over when the task is done. Let the text and the DONE line tell of it.\n";
         s << "Make it fit the giver's role and, if there is one, continue their story. Do not think out loud, do not explain."
              " Reply with exactly six lines, each starting with its key, filled with your own words, like this example:\n"
              "PICK: 2\n"
@@ -619,6 +628,28 @@ namespace
             if (out.size() < 3 && sObjectMgr->GetItemTemplate(id))
                 out.push_back(id);
         return out;
+    }
+
+    // An heirloom this hero can use and has none of yet; 0 when there is none left for him.
+    uint32 PickHeirloom(Player* p)
+    {
+        uint32 armour = ArmourKind(p);
+        std::vector<uint32> fit;
+        for (uint32 id : g_heirlooms)
+        {
+            ItemTemplate const* t = sObjectMgr->GetItemTemplate(id);
+            if (!t || (t->AllowableClass & p->getClassMask()) == 0 || (t->AllowableRace & p->getRaceMask()) == 0)
+                continue;
+            if (t->Class == ITEM_CLASS_ARMOR && t->SubClass >= ITEM_SUBCLASS_ARMOR_CLOTH && t->SubClass <= ITEM_SUBCLASS_ARMOR_PLATE &&
+                t->SubClass != armour)
+                continue;
+            if (uint32 skill = t->GetSkill(); skill && !p->HasSkill(skill))
+                continue;
+            if (p->HasItemCount(id, 1, true))
+                continue;
+            fit.push_back(id);
+        }
+        return fit.empty() ? 0 : fit[Rand(0, uint32(fit.size()) - 1)];
     }
 
     // ---- the map ----------------------------------------------------------------------------------------------
@@ -804,11 +835,11 @@ namespace
             rewards += (rewards.empty() ? "" : ",") + std::to_string(r);
         uint8 state = jp.state == S_ACTIVE ? S_ACTIVE : S_NONE;
         CharacterDatabase.Execute("REPLACE INTO `character_personal_journey` (`guid`, `enabled`, `state`, `type`, `shell`, "
-                                  "`giver`, `ender`, `target`, `count`, `zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`) "
-                                  "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', '{}')",
+                                  "`giver`, `ender`, `target`, `count`, `zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished`) "
+                                  "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', '{}', {})",
                                   guid, jp.enabled ? 1 : 0, state, q.type, state == S_ACTIVE ? q.shell : 0, q.giver, q.ender,
                                   q.target, q.count, q.zone, Esc(q.title), Esc(q.text), Esc(q.objective), Esc(q.progress),
-                                  Esc(q.done), Esc(story), rewards);
+                                  Esc(q.done), Esc(story), rewards, jp.finished);
     }
 
     void Load(Player* p)
@@ -817,7 +848,7 @@ namespace
         JPlayer& jp = g_players[guid];
         jp = JPlayer();
         QueryResult r = CharacterDatabase.Query("SELECT `enabled`, `state`, `type`, `shell`, `giver`, `ender`, `target`, `count`, "
-                                                "`zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards` "
+                                                "`zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished` "
                                                 "FROM `character_personal_journey` WHERE `guid` = {}", guid);
         if (!r)
             return;
@@ -841,6 +872,7 @@ namespace
         for (std::string l; std::getline(st, l);)
             if (!l.empty())
                 jp.story.push_back(l);
+        jp.finished = f[16].Get<uint32>();
         std::istringstream rw(f[15].Get<std::string>());
         for (std::string r; std::getline(rw, r, ',');)
             if (uint32 id = uint32(std::strtoul(r.c_str(), nullptr, 10)); id && sObjectMgr->GetItemTemplate(id))
@@ -922,6 +954,16 @@ namespace
             q.title.resize(60);
         Fallback(q, q.type, jp.pGiverName, c);
         q.rewards = PickRewards(p, q.type);
+        if (jp.pHeirloom)
+            if (uint32 h = PickHeirloom(p))
+            {
+                // the chapter's end: the family's heirloom first; the two other choices stay, the window always shows three
+                std::vector<uint32> rest = q.rewards;
+                q.rewards = { h };
+                for (uint32 r : rest)
+                    if (q.rewards.size() < 3)
+                        q.rewards.push_back(r);
+            }
         Offer(p, jp, q);
     }
 
@@ -980,6 +1022,10 @@ namespace
         jp.state = S_PENDING;
         uint32 gen = ++jp.genId;
         ObjectGuid::LowType guid = p->GetGUID().GetCounter();
+        jp.pHeirloom = (g_cfg.heirloomEvery && (jp.finished + 1) % g_cfg.heirloomEvery == 0) ||
+                       (type == J_BOUNTY && g_cfg.heirloomBountyPct && Rand(1, 100) <= g_cfg.heirloomBountyPct);
+        if (jp.pHeirloom && !PickHeirloom(p))
+            jp.pHeirloom = false;   // nothing left that fits him: an ordinary chapter
         std::string prompt = BuildPrompt(p, jp, giver, type, jp.pChoices);
         bool sent = CoaChatBridge::Generate(prompt, g_cfg.maxTokens, [guid, gen](bool ok, std::string const& text)
         {
@@ -1091,6 +1137,10 @@ namespace
                         t->Quality <= ITEM_QUALITY_EPIC && t->InventoryType)
                         g_gear.push_back(id);
         }
+        g_heirlooms.clear();
+        for (auto const& [id, t] : *sObjectMgr->GetItemTemplateStore())
+            if (t.Quality == ITEM_QUALITY_HEIRLOOM && (t.Class == ITEM_CLASS_WEAPON || t.Class == ITEM_CLASS_ARMOR) && t.InventoryType)
+                g_heirlooms.push_back(id);
         g_mapArea.clear();
         if (QueryResult r = WorldDatabase.Query(
                 "SELECT qt.`QuestSortID`, qp.`WorldMapAreaId`, COUNT(*) AS n FROM `quest_poi` qp JOIN `quest_template` qt "
@@ -1127,6 +1177,8 @@ namespace
         g_cfg.huntRadius = sConfigMgr->GetOption<float>("PersonalJourney.HuntDistance", 900.0f);
         g_cfg.bountyRadius = sConfigMgr->GetOption<float>("PersonalJourney.BountyDistance", 1500.0f);
         g_cfg.bountyMinLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.BountyMinLevel", 10);
+        g_cfg.heirloomEvery = sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomEvery", 12);
+        g_cfg.heirloomBountyPct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomBountyChance", 3));
         g_cfg.talkMin = sConfigMgr->GetOption<float>("PersonalJourney.VisitMinDistance", 120.0f);
         g_cfg.talkMax = sConfigMgr->GetOption<float>("PersonalJourney.VisitFarthest", 1200.0f);
         g_cfg.declineSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.DeclineCooldown", 60);
@@ -1310,6 +1362,7 @@ public:
             return;
         }
         JPlayer& jp = it->second;
+        ++jp.finished;
         jp.story.push_back(jp.q.title + ": " + jp.q.objective);
         while (jp.story.size() > 6)
             jp.story.pop_front();

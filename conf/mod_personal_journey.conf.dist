@@ -54,6 +54,17 @@ PersonalJourney.BountyDistance = 1500
 
 PersonalJourney.BountyMinLevel = 10
 
+#    PersonalJourney.HeirloomEvery
+#    PersonalJourney.HeirloomBountyChance
+#        Description: Every so many finished journey tasks a chapter closes: the quest giver tells of an heirloom of
+#                     their family (or one lost and brought back) and hands it over - one the hero can use and has none
+#                     of yet, offered first among the rewards. Bounties may close a chapter too, by this percent.
+#                     0: never.
+#        Default:     12, 3
+
+PersonalJourney.HeirloomEvery = 12
+PersonalJourney.HeirloomBountyChance = 3
+
 #    PersonalJourney.VisitMinDistance
 #    PersonalJourney.VisitFarthest
 #        Description: How far away (yards) the person who receives a message may stand: at least, and at most (1200 is

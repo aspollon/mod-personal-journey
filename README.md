@@ -16,7 +16,7 @@ the story so far. One task at a time; finish it and the next chapter follows, of
 
 Every journey task can be shared: a party member gets the same task and you do it together.
 
-Each task offers three rewards to choose from, besides money and experience: gear for your class and level (the armour you wear best, weapons you can use), white to epic - bounties more often blue or purple - or supplies where nothing fits.
+Each task offers three rewards to choose from, besides money and experience: gear for your class and level (the armour you wear best, weapons you can use), white to epic - bounties more often blue or purple - or supplies where nothing fits. Every twelfth task closes a chapter: the giver hands over an heirloom of their family (account-bound, it grows with you), one you can use and do not have yet.
 
 The world map marks where the creatures live and where to turn the task in, as with any quest.
 
