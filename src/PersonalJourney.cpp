@@ -33,12 +33,12 @@
 #include "Player.h"
 #include "QuestDef.h"
 #include "ScriptMgr.h"
-#include "ScriptedGossip.h"
 #include "WorldSession.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <deque>
 #include <set>
 #include <mutex>
@@ -71,10 +71,6 @@ namespace
         uint32 bountyMinLevel = 10;
         float exploreRadius = 1500.0f;
         float exploreReach = 35.0f;
-        bool talk = true;               // free talk with townsfolk and quest givers
-        bool talkGuards = true;
-        bool talkTownsfolk = true;      // silent townsfolk become clickable for it
-        uint32 talkTokens = 220;
         uint32 heirloomEvery = 12;     // every so many finished tasks the chapter closes with an heirloom
         uint32 heirloomBountyPct = 3;
         float talkMin = 120.0f;
@@ -754,7 +750,10 @@ namespace
         uint32 zone = sMapMgr->GetZoneId(PHASEMASK_NORMAL, map, (x0 + x1) / 2, (y0 + y1) / 2, n->z);
         auto wma = g_mapArea.find(zone);
         if (wma == g_mapArea.end())
+        {
+            LOG_INFO("module", "Personal Journey: no world map for zone {} (map {}): creature {} is not marked.", zone, map, entry);
             return false;   // a zone without a map of its own: nothing to draw on
+        }
         QuestPOI poi(id, objective, map, wma->second, 0, 0, flags);
         poi.points = { { int32(x0), int32(y0) }, { int32(x1), int32(y0) }, { int32(x1), int32(y1) }, { int32(x0), int32(y1) } };
         out.push_back(poi);
@@ -839,6 +838,35 @@ namespace
         p->SendDirectMessage(&data);
     }
 
+    // ---- voices -------------------------------------------------------------------------------------------------
+    // The client add-on reads journey texts aloud through Companion Voice when the quest window opens: it learns the
+    // task's title and the people and sex of who speaks it (addon prefix PJ).
+
+    void Whisper(Player* p, std::string const& msg)
+    {
+        WorldPacket data;
+        ChatHandler::BuildChatPacket(data, CHAT_MSG_WHISPER, LANG_ADDON, p, p, msg);
+        p->SendDirectMessage(&data);
+    }
+
+    void SendVoice(Player* p, uint32 entry)
+    {
+        static char const* const tokens[] = { "", "Human", "Orc", "Dwarf", "NightElf", "Scourge", "Tauren", "Gnome", "Troll",
+                                              "Goblin", "BloodElf", "Draenei" };
+        CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(entry);
+        if (!t || t->Models.empty())
+            return;
+        uint32 display = t->Models.front().CreatureDisplayID, race = 0;
+        uint8 gender = GENDER_MALE;
+        if (CreatureModelInfo const* m = sObjectMgr->GetCreatureModelInfo(display))
+            gender = m->gender;
+        if (CreatureDisplayInfoEntry const* d = sCreatureDisplayInfoStore.LookupEntry(display))
+            if (CreatureDisplayInfoExtraEntry const* x = sCreatureDisplayInfoExtraStore.LookupEntry(d->ExtendedDisplayInfoID))
+                race = x->DisplayRaceID;
+        Whisper(p, "PJ\tVOICE\t" + t->Name + "\t" + (race < std::size(tokens) ? tokens[race] : "") + "\t" +
+                   (gender == GENDER_FEMALE ? "3" : "2"));
+    }
+
     // Writes the character's quest into his shell and tells his client. World thread.
     void Apply(Player* p, JQuest& j)
     {
@@ -871,6 +899,10 @@ namespace
         l.explore = j.type == J_EXPLORE; l.map = uint16(p->GetMapId()); l.x = j.tx; l.y = j.ty; l.z = j.tz;
         l.holders.insert(p->GetGUID().GetCounter());
         Relate(j.giver, j.ender, j.shell, true);
+        Whisper(p, "PJ\tTITLE\t" + j.title);
+        SendVoice(p, j.giver);
+        if (j.ender != j.giver)
+            SendVoice(p, j.ender);
         p->PlayerTalkClass->SendQuestQueryResponse(q);
         PlayerAccess::Marks(p);
     }
@@ -1207,8 +1239,6 @@ namespace
 
     // ---- start-up data ---------------------------------------------------------------------------------------
 
-    void LoadPersonas();
-
     void LoadWorldData()
     {
         g_givers.clear();
@@ -1266,6 +1296,29 @@ namespace
             if (t.Quality == ITEM_QUALITY_HEIRLOOM && (t.Class == ITEM_CLASS_WEAPON || t.Class == ITEM_CLASS_ARMOR) && t.InventoryType)
                 g_heirlooms.push_back(id);
         g_mapArea.clear();
+        // zone -> world map, from the server's own WorldMapArea.dbc (the core does not load it); quest_poi below fills gaps
+        {
+            std::string dir = sConfigMgr->GetOption<std::string>("DataDir", "./");
+            if (!dir.empty() && dir.back() != '/' && dir.back() != '\\')
+                dir += '/';
+            std::ifstream f(dir + "dbc/WorldMapArea.dbc", std::ios::binary);
+            uint32 head[5] = {};
+            if (f && f.read(reinterpret_cast<char*>(head), sizeof(head)) && head[0] == 0x43424457 && head[3] >= 12)
+            {
+                std::vector<char> row(head[3]);
+                for (uint32 i = 0; i < head[1] && f.read(row.data(), head[3]); ++i)
+                {
+                    uint32 id, map, zone;
+                    std::memcpy(&id, row.data(), 4);
+                    std::memcpy(&map, row.data() + 4, 4);
+                    std::memcpy(&zone, row.data() + 8, 4);
+                    if (zone)
+                        g_mapArea.emplace(zone, id);
+                }
+            }
+            else
+                LOG_WARN("server.loading", ">> Personal Journey: {}dbc/WorldMapArea.dbc not read; map areas from quest_poi only.", dir);
+        }
         if (QueryResult r = WorldDatabase.Query(
                 "SELECT qt.`QuestSortID`, qp.`WorldMapAreaId`, COUNT(*) AS n FROM `quest_poi` qp JOIN `quest_template` qt "
                 "ON qt.`ID` = qp.`QuestID` WHERE qt.`QuestSortID` > 0 AND qp.`WorldMapAreaId` > 0 "
@@ -1286,9 +1339,8 @@ namespace
                 g_shellOwner[f[1].Get<uint32>()] = f[0].Get<uint32>();
             } while (r->NextRow());
         }
-        LoadPersonas();
-        LOG_INFO("server.loading", ">> Personal Journey: {} quest givers to visit, {} spawns to hunt, {} loot tables to gather from, {} pieces of gear to reward, {} shells lent.",
-                 g_givers.size(), g_prey.size(), g_loot.size(), g_gear.size(), g_shellOwner.size());
+        LOG_INFO("server.loading", ">> Personal Journey: {} quest givers to visit, {} spawns to hunt, {} loot tables to gather from, {} pieces of gear to reward, {} zone maps, {} shells lent.",
+                 g_givers.size(), g_prey.size(), g_loot.size(), g_gear.size(), g_mapArea.size(), g_shellOwner.size());
     }
 
     void LoadConfig()
@@ -1304,10 +1356,6 @@ namespace
         g_cfg.bountyMinLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.BountyMinLevel", 10);
         g_cfg.exploreRadius = sConfigMgr->GetOption<float>("PersonalJourney.ExploreDistance", 1500.0f);
         g_cfg.exploreReach = std::max(10.0f, sConfigMgr->GetOption<float>("PersonalJourney.ExploreReach", 35.0f));
-        g_cfg.talk = sConfigMgr->GetOption<bool>("PersonalJourney.Talk.Enable", true);
-        g_cfg.talkGuards = sConfigMgr->GetOption<bool>("PersonalJourney.Talk.Guards", true);
-        g_cfg.talkTownsfolk = sConfigMgr->GetOption<bool>("PersonalJourney.Talk.Townsfolk", true);
-        g_cfg.talkTokens = sConfigMgr->GetOption<uint32>("PersonalJourney.Talk.MaxTokens", 220);
         g_cfg.heirloomEvery = sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomEvery", 12);
         g_cfg.heirloomBountyPct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomBountyChance", 3));
         g_cfg.talkMin = sConfigMgr->GetOption<float>("PersonalJourney.VisitMinDistance", 120.0f);
@@ -1326,257 +1374,6 @@ namespace
         p->SendDirectMessage(&data);
     }
 
-
-    // ---- free talk ---------------------------------------------------------------------------------------------
-    // "Let's talk" in the gossip window of townsfolk and quest givers (never vendors, trainers or other services): the
-    // client's own input box asks what the hero says, the model answers in the giver's voice, in the window and aloud.
-
-    constexpr uint32 TalkSender = 0x504A;   // "PJ"
-    constexpr uint32 TalkSay = 1, TalkBye = 2;
-    uint32 const ServiceFlags = UNIT_NPC_FLAG_TRAINER | UNIT_NPC_FLAG_TRAINER_CLASS | UNIT_NPC_FLAG_TRAINER_PROFESSION |
-        UNIT_NPC_FLAG_VENDOR | UNIT_NPC_FLAG_VENDOR_AMMO | UNIT_NPC_FLAG_VENDOR_FOOD | UNIT_NPC_FLAG_VENDOR_POISON |
-        UNIT_NPC_FLAG_VENDOR_REAGENT | UNIT_NPC_FLAG_REPAIR | UNIT_NPC_FLAG_FLIGHTMASTER | UNIT_NPC_FLAG_SPIRITHEALER |
-        UNIT_NPC_FLAG_SPIRITGUIDE | UNIT_NPC_FLAG_INNKEEPER | UNIT_NPC_FLAG_BANKER | UNIT_NPC_FLAG_PETITIONER |
-        UNIT_NPC_FLAG_TABARDDESIGNER | UNIT_NPC_FLAG_BATTLEMASTER | UNIT_NPC_FLAG_AUCTIONEER | UNIT_NPC_FLAG_STABLEMASTER |
-        UNIT_NPC_FLAG_GUILD_BANKER | UNIT_NPC_FLAG_SPELLCLICK | UNIT_NPC_FLAG_PLAYER_VEHICLE | UNIT_NPC_FLAG_MAILBOX;
-
-    // who may be talked to, by its template alone: people of the world without a service to offer
-    bool TalkKind(Creature const* c)
-    {
-        CreatureTemplate const* t = c->GetCreatureTemplate();
-        if (!t || (t->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER) || c->IsPet() ||
-            c->IsTotem() || c->IsSummon() || (t->npcflag & ServiceFlags) || t->ScriptID)
-            return false;
-        if (t->type != CREATURE_TYPE_HUMANOID && t->type != CREATURE_TYPE_UNDEAD)
-            return false;
-        if (!g_cfg.talkGuards && (t->flags_extra & CREATURE_FLAG_EXTRA_GUARD))
-            return false;
-        FactionTemplateEntry const* f = sFactionTemplateStore.LookupEntry(t->faction);
-        return f && !f->IsHostileToPlayers();
-    }
-
-    struct TalkState
-    {
-        std::deque<std::string> lines;   // "Hero: ..." / "Name: ...", the last few
-        uint32 gen = 0;
-        bool pending = false;
-    };
-    struct TalkDone { ObjectGuid::LowType player; ObjectGuid npc; uint32 gen; bool ok; std::string text; };
-
-    std::map<std::pair<ObjectGuid::LowType, ObjectGuid>, TalkState> g_talks;   // world thread
-    std::unordered_map<uint32, std::string> g_persona;                          // creature entry -> who they are
-    std::mutex g_talkLock;
-    std::vector<TalkDone> g_talkDone;                                           // filled by worker threads
-
-    char const* RaceToken(uint32 race)
-    {
-        static char const* const tokens[] = { "", "Human", "Orc", "Dwarf", "NightElf", "Scourge", "Tauren", "Gnome", "Troll",
-                                              "Goblin", "BloodElf", "Draenei" };
-        return race < std::size(tokens) ? tokens[race] : "";
-    }
-
-    // the people the creature looks like, and its sex: from its model, for the words and for Companion Voice
-    void LookOf(Creature const* c, uint32& race, uint8& gender)
-    {
-        race = 0;
-        gender = GENDER_MALE;
-        if (CreatureModelInfo const* m = sObjectMgr->GetCreatureModelInfo(c->GetDisplayId()))
-            gender = m->gender;
-        if (CreatureDisplayInfoEntry const* d = sCreatureDisplayInfoStore.LookupEntry(c->GetDisplayId()))
-            if (CreatureDisplayInfoExtraEntry const* x = sCreatureDisplayInfoExtraStore.LookupEntry(d->ExtendedDisplayInfoID))
-                race = x->DisplayRaceID;
-    }
-
-    void TalkMenu(Player* p, Creature* c, std::string const& text)
-    {
-        p->PlayerTalkClass->ClearMenus();
-        p->PrepareGossipMenu(c, c->GetGossipMenuId(), true);
-        GossipMenu& m = p->PlayerTalkClass->GetGossipMenu();
-        m.AddMenuItem(-1, GOSSIP_ICON_CHAT, text.empty() ? "Let's talk." : "Say something.", TalkSender, TalkSay,
-                      "What do you say?", 0, true);
-        if (!text.empty())
-            m.AddMenuItem(-1, GOSSIP_ICON_CHAT, "Farewell.", TalkSender, TalkBye, "", 0, false);
-        if (!text.empty())
-            p->PlayerTalkClass->SendDynamicGossipMenu(text, c->GetGUID());
-        else if (c->GetGossipMenuId())
-            p->SendPreparedGossip(c);
-        else   // townsfolk without words of their own: a greeting instead of the stock "Greetings"
-        {
-            static char const* const hello[] = { "Hm? Something you need?", "Well met, traveller.", "Yes?",
-                                                 "Busy day. What is it?", "Ah, a new face. What brings you here?" };
-            p->PlayerTalkClass->SendDynamicGossipMenu(hello[Rand(0, uint32(std::size(hello)) - 1)], c->GetGUID());
-        }
-    }
-
-    std::string TalkPrompt(Player* p, Creature* c, JPlayer const* jp, TalkState const& st, std::string const& said)
-    {
-        CreatureTemplate const* t = c->GetCreatureTemplate();
-        uint32 race; uint8 gender;
-        LookOf(c, race, gender);
-        ChrRacesEntry const* r = sChrRacesStore.LookupEntry(race);
-        std::ostringstream s;
-        s << "You are " << c->GetName() << (t->SubName.empty() ? "" : " <" + t->SubName + ">") << ", "
-          << (gender == GENDER_FEMALE ? "a woman" : "a man") << (r ? std::string(" of the ") + r->name[0] + " people" : "")
-          << ", " << RoleWord(RoleOf(t)) << ", in " << PlaceOf(c->GetMapId(), c->GetPositionX(), c->GetPositionY(),
-                                                             c->GetPositionZ()) << ", in the world of Warcraft.\n";
-        auto persona = g_persona.find(c->GetEntry());
-        if (persona != g_persona.end())
-            s << "Who you are: " << persona->second << "\n";
-        ChrRacesEntry const* hr = sChrRacesStore.LookupEntry(p->getRace());
-        ChrClassesEntry const* hc = sChrClassesStore.LookupEntry(p->getClass());
-        s << "Speaking with you: " << p->GetName() << ", " << (hr ? hr->name[0] : "") << " " << (hc ? hc->name[0] : "") << ".\n";
-        if (jp && jp->q.shell && jp->q.giver == c->GetEntry())
-            s << (jp->state == S_ACTIVE ? "They are doing a task for you: " : "You have just asked them to do a task: ")
-              << jp->q.title << " (" << jp->q.objective << ").\n";
-        if (!st.lines.empty())
-        {
-            s << "Your talk so far:\n";
-            for (std::string const& l : st.lines)
-                s << l << "\n";
-        }
-        s << p->GetName() << " says to you: \"" << said << "\"\n";
-        s << "Answer as " << c->GetName() << " would, in the language they used: one to three sentences of spoken words only."
-             " No actions or gestures, no asterisks, nothing the other person does, no quotation marks. Stay in the world;"
-             " if asked about things beyond it, you do not know them.\n";
-        s << "Reply with exactly these lines:\n";
-        if (persona == g_persona.end())
-            s << "PERSONA: <one sentence: your manner, your past, what you do now; invent it, fitting who you are>\n";
-        s << "SAY: <your answer>\n";
-        if (c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER))
-            s << "ACTION: <work if they ask for work and you have something in mind; other if they turn down the task you"
-                 " asked of them and you think of another; else none>\n";
-        return s.str();
-    }
-
-    // what the hero typed: one line, no quotes that could close the prompt's, not too long
-    std::string Said(char const* code)
-    {
-        std::string s = code ? code : "";
-        for (char& ch : s)
-            if (ch == '\n' || ch == '\r' || ch == '"')
-                ch = ch == '"' ? '\'' : ' ';
-        if (s.size() > 240)
-            s.resize(240);
-        return s;
-    }
-
-    void TalkAsk(Player* p, Creature* c, std::string const& said)
-    {
-        auto key = std::make_pair(p->GetGUID().GetCounter(), c->GetGUID());
-        TalkState& st = g_talks[key];
-        if (st.pending)
-            return;
-        auto jit = g_players.find(p->GetGUID().GetCounter());
-        std::string prompt = TalkPrompt(p, c, jit != g_players.end() ? &jit->second : nullptr, st, said);
-        st.lines.push_back(std::string(p->GetName()) + ": " + said);
-        while (st.lines.size() > 8)
-            st.lines.pop_front();
-        st.pending = true;
-        uint32 gen = ++st.gen;
-        ObjectGuid::LowType guid = p->GetGUID().GetCounter();
-        ObjectGuid npc = c->GetGUID();
-        bool sent = CoaChatBridge::Generate(prompt, g_cfg.talkTokens, [guid, npc, gen](bool ok, std::string const& text)
-        {
-            std::lock_guard<std::mutex> lock(g_talkLock);
-            g_talkDone.push_back({ guid, npc, gen, ok, text });
-        });
-        // the window stays open while they think
-        p->PlayerTalkClass->ClearMenus();
-        p->PlayerTalkClass->GetGossipMenu().AddMenuItem(-1, GOSSIP_ICON_CHAT, "Farewell.", TalkSender, TalkBye, "", 0, false);
-        p->PlayerTalkClass->SendDynamicGossipMenu(sent ? std::string(c->GetName()) + " thinks for a moment..." :
-                                                  std::string(c->GetName()) + " has nothing more to say right now.", c->GetGUID());
-        if (!sent)
-            st.pending = false;
-    }
-
-    // Companion Voice reads NPC lines aloud; this tells it which people and sex the speaker is (addon prefix CVOX).
-    void VoiceLabel(Player* p, Creature* c)
-    {
-        uint32 race; uint8 gender;
-        LookOf(c, race, gender);
-        char const* token = RaceToken(race);
-        if (!*token)
-            return;
-        std::string msg = std::string("CVOX\tnpc\t") + c->GetName() + "\t" + token + "\t" + (gender == GENDER_FEMALE ? "3" : "2");
-        WorldPacket data;
-        ChatHandler::BuildChatPacket(data, CHAT_MSG_WHISPER, LANG_ADDON, p, p, msg);
-        p->SendDirectMessage(&data);
-    }
-
-    void TalkAnswered(TalkDone const& d)
-    {
-        Player* p = ObjectAccessor::FindPlayerByLowGUID(d.player);
-        auto it = g_talks.find({ d.player, d.npc });
-        if (!p || !p->IsInWorld() || it == g_talks.end() || it->second.gen != d.gen)
-            return;
-        TalkState& st = it->second;
-        st.pending = false;
-        Creature* c = ObjectAccessor::GetCreature(*p, d.npc);
-        if (!c || !c->IsAlive() || !p->IsWithinDist(c, 30.0f))
-            return;
-        std::string text = StripThoughts(d.text);
-        std::string say = d.ok ? Line(text, "SAY") : "";
-        std::string persona = d.ok ? Line(text, "PERSONA") : "";
-        std::string action = d.ok ? Lower(Line(text, "ACTION")) : "";
-        if (say.empty())
-            say = "Hmm. Forgive me, my mind was elsewhere.";
-        if (!persona.empty() && !g_persona.count(c->GetEntry()))
-        {
-            g_persona[c->GetEntry()] = persona;
-            CharacterDatabase.Execute("REPLACE INTO `character_personal_journey_npc` (`entry`, `persona`) VALUES ({}, '{}')",
-                                      c->GetEntry(), Esc(persona));
-        }
-        st.lines.push_back(std::string(c->GetName()) + ": " + say);
-        while (st.lines.size() > 8)
-            st.lines.pop_front();
-        c->SetFacingToObject(p);
-        c->HandleEmoteCommand(EMOTE_ONESHOT_TALK);
-        VoiceLabel(p, c);
-        c->Say(say, LANG_UNIVERSAL, p);
-
-        // a task out of the talk: only from quest givers, and only through the journey's own rules
-        auto jit = g_players.find(d.player);
-        if (c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) && jit != g_players.end() && jit->second.enabled)
-        {
-            JPlayer& jp = jit->second;
-            bool fromHim = jp.q.giver == c->GetEntry();
-            if (action.find("other") != std::string::npos && jp.state == S_OFFERED && fromHim)
-            {
-                jp.declinedType = jp.q.type;
-                jp.declinedTarget = jp.q.target;
-                Release(jp, d.player);
-                jp.forceGiver = c->GetGUID();
-                jp.nextTry = 0;
-                PlayerAccess::Marks(p);
-            }
-            else if (action.find("work") != std::string::npos && jp.state == S_NONE)
-            {
-                jp.forceGiver = c->GetGUID();
-                jp.nextTry = 0;
-            }
-        }
-        TalkMenu(p, c, say);
-    }
-
-    void TalkUpdate()
-    {
-        std::vector<TalkDone> done;
-        {
-            std::lock_guard<std::mutex> lock(g_talkLock);
-            done.swap(g_talkDone);
-        }
-        for (TalkDone const& d : done)
-            TalkAnswered(d);
-    }
-
-    void LoadPersonas()
-    {
-        g_persona.clear();
-        if (QueryResult r = CharacterDatabase.Query("SELECT `entry`, `persona` FROM `character_personal_journey_npc`"))
-            do
-                g_persona[r->Fetch()[0].Get<uint32>()] = r->Fetch()[1].Get<std::string>();
-            while (r->NextRow());
-    }
 
     bool Journeying(Player const* p)
     {
@@ -1605,57 +1402,10 @@ public:
             return;
         _timer = 0;
         Update();
-        TalkUpdate();
     }
 
 private:
     uint32 _timer = 0;
-};
-
-// Free talk: the gossip window of townsfolk and quest givers gets "Let's talk" with the client's own input box.
-class PersonalJourneyTalk : public AllCreatureScript
-{
-public:
-    PersonalJourneyTalk() : AllCreatureScript("PersonalJourneyTalk") { }
-
-    // silent townsfolk become clickable: a gossip window is where the talk happens
-    void OnCreatureAddWorld(Creature* creature) override
-    {
-        if (g_cfg.enabled && g_cfg.talk && g_cfg.talkTownsfolk && creature->GetNpcFlags() == UNIT_NPC_FLAG_NONE &&
-            !creature->GetMap()->Instanceable() && TalkKind(creature))
-            creature->SetNpcFlag(UNIT_NPC_FLAG_GOSSIP);
-    }
-
-    bool CanCreatureGossipHello(Player* player, Creature* creature) override
-    {
-        if (!g_cfg.enabled || !g_cfg.talk || player->GetSession()->IsBot() || (creature->GetNpcFlags() & ServiceFlags))
-            return false;
-        if (!TalkKind(creature) && !(creature->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) && !creature->GetCreatureTemplate()->ScriptID))
-            return false;
-        TalkMenu(player, creature, "");
-        return true;
-    }
-
-    bool CanCreatureGossipSelect(Player* player, Creature* /*creature*/, uint32 sender, uint32 action) override
-    {
-        if (sender != TalkSender)
-            return false;
-        if (action == TalkBye)
-            CloseGossipMenuFor(player);
-        return true;
-    }
-
-    bool CanCreatureGossipSelectCode(Player* player, Creature* creature, uint32 sender, uint32 /*action*/, char const* code) override
-    {
-        if (sender != TalkSender)
-            return false;
-        std::string said = Said(code);
-        if (said.find_first_not_of(' ') == std::string::npos)
-            TalkMenu(player, creature, "");
-        else
-            TalkAsk(player, creature, said);
-        return true;
-    }
 };
 
 // The client asks where its quests are; journey quests have no rows in quest_poi, so the answer is ours.
@@ -1711,8 +1461,6 @@ public:
 
     void OnPlayerLogout(Player* player) override
     {
-        for (auto t = g_talks.begin(); t != g_talks.end();)
-            t = t->first.first == player->GetGUID().GetCounter() ? g_talks.erase(t) : std::next(t);
         auto it = g_players.find(player->GetGUID().GetCounter());
         if (it == g_players.end())
             return;
@@ -1939,6 +1687,5 @@ void AddSC_personal_journey()
     new PersonalJourneyWorld();
     new PersonalJourneyPlayer();
     new PersonalJourneyServer();
-    new PersonalJourneyTalk();
     new PersonalJourneyCommand();
 }

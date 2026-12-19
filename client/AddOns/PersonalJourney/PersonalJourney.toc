@@ -1,6 +1,6 @@
 ## Interface: 30300
 ## Title: Personal Journey
-## Notes: A button to start or end your own journey: quests written for you instead of the usual ones.
+## Notes: A button to start or end your own journey, and journey texts read aloud through Companion Voice.
 ## Author: aspollon
 ## SavedVariablesPerCharacter: PersonalJourneyDB
 PersonalJourney.lua

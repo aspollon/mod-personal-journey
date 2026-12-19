@@ -76,6 +76,43 @@ if QuestFrameDeclineButton then
   QuestFrameDeclineButton:HookScript("OnClick", function() if on then Command("decline") end end)
 end
 
+-- Journey texts read aloud when the quest window opens, through Companion Voice, in the voice of the speaker's people
+local titles, looks, speaking = {}, {}, false
+
+local function Speak(text)
+  local CV = CompanionVoice
+  if not (CV and CV.preview and CV.voiceFor and text and text:find("%a")) then return end
+  local name = UnitName("npc")
+  if not name then return end
+  local look = looks[name]
+  local sex = look and look.sex or UnitSex("npc")
+  local race = look and CV.raceVoice and CV.raceVoice(look.race) or nil
+  local take, variant = CV.voiceFor(name, race, sex)
+  if not take then return end
+  if speaking and CV.stop then CV.stop() end
+  CV.preview(take, variant, text)
+  speaking = true
+end
+
+local voice = CreateFrame("Frame")
+voice:RegisterEvent("QUEST_DETAIL")
+voice:RegisterEvent("QUEST_PROGRESS")
+voice:RegisterEvent("QUEST_COMPLETE")
+voice:RegisterEvent("QUEST_FINISHED")
+voice:SetScript("OnEvent", function(_, event)
+  if event == "QUEST_FINISHED" then
+    if speaking and CompanionVoice and CompanionVoice.stop then CompanionVoice.stop() end
+    speaking = false
+    return
+  end
+  if not titles[GetTitleText() or ""] then return end
+  if event == "QUEST_DETAIL" then
+    local objective = GetObjectiveText()
+    Speak(GetQuestText() .. (objective and objective ~= "" and (" " .. objective) or ""))
+  elseif event == "QUEST_PROGRESS" then Speak(GetProgressText())
+  else Speak(GetRewardText()) end
+end)
+
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("CHAT_MSG_ADDON")
@@ -89,6 +126,10 @@ ev:SetScript("OnEvent", function(_, event, prefix, msg, channel, sender)
       if t > 3 then self:SetScript("OnUpdate", nil); if on == nil then Command("sync") end end
     end)
   elseif prefix == PREFIX and sender == UnitName("player") then
+    local title = msg:match("^TITLE\t(.+)$")
+    if title then titles[title] = true; return end
+    local name, race, sex = msg:match("^VOICE\t([^\t]+)\t(%a*)\t(%d)$")
+    if name then looks[name] = { race = race ~= "" and race or nil, sex = tonumber(sex) }; return end
     on = (msg == "ON")
     b:Show(); Show()
   end
