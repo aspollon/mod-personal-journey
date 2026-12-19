@@ -73,6 +73,7 @@ namespace
         uint32 bountyMinLevel = 10;
         float exploreRadius = 1500.0f;
         float exploreReach = 35.0f;
+        uint32 arcChance = 30;          // percent: a new giver starts a story of several tasks
         uint32 heirloomEvery = 12;     // every so many finished tasks the chapter closes with an heirloom
         uint32 heirloomBountyPct = 3;
         float talkMin = 120.0f;
@@ -99,6 +100,7 @@ namespace
         uint32 shell = 0;
         uint32 giver = 0, ender = 0, target = 0, count = 0, zone = 0;
         float tx = 0, ty = 0, tz = 0;   // exploring: the spot to reach
+        uint32 target2 = 0, target3 = 0, count2 = 0, count3 = 0;   // a mixed hunt: more kinds of creature
         std::string title, text, objective, progress, done;
         std::vector<QuestPOI> poi;   // where the map shows it; worked out again on every Apply
         std::vector<uint32> rewards; // the three items to choose from
@@ -112,6 +114,8 @@ namespace
         std::deque<std::string> story;   // the last quests, one line each, newest last
         uint32 finished = 0;             // journey tasks done in all
         bool pHeirloom = false;          // the task being written closes a chapter with an heirloom
+        bool pMixed = false;
+        uint32 arcGiver = 0, arcStep = 0, arcLen = 0;   // a story told over several tasks by one giver             // the hunt being written asks for two or three kinds at once
         time_t nextTry = 0, offeredAt = 0;
         uint32 lastGiver = 0, genId = 0, offerMap = 0;
         uint8 lastType = 255;
@@ -278,8 +282,6 @@ namespace
         return best;
     }
 
-    // Can the hero get there on foot? Inside his own zone, yes. Into another zone only where the navigation mesh finds
-    // a way that is not much longer than the straight line: a mountain range or the sea between says no.
     // Is the land around a spot meant for the hero's level? World Journey writes each zone's levels into the creature
     // templates, so the creatures living there tell; with none around, the place is taken as harmless.
     bool Suits(Player* p, uint16 map, float x, float y)
@@ -295,6 +297,8 @@ namespace
         return !n || sum / n <= p->GetLevel() + 3;
     }
 
+    // Can the hero get there on foot? Inside his own zone, yes. Into another zone only where the navigation mesh finds
+    // a way that is not much longer than the straight line: a mountain range or the sea between says no.
     bool Reachable(Player* p, uint16 map, float x, float y, float z)
     {
         if (!Suits(p, map, x, y))
@@ -547,7 +551,9 @@ namespace
         switch (type)
         {
             case J_TALK: s << "The task: carry a message or news to someone in another place. Choose who:\n"; break;
-            case J_KILL: s << "The task: drive off creatures that trouble the area. Choose which:\n"; break;
+            case J_KILL: s << (jp.pMixed ? "The task: drive off ALL of these creatures that trouble the area; the story names"
+                                           " every one of them (write PICK: 1):\n"
+                                         : "The task: drive off creatures that trouble the area. Choose which:\n"); break;
             case J_BOUNTY: s << "The task: bring down one strong, dangerous foe; the hero may want companions for it. Choose which:\n"; break;
             case J_EXPLORE: s << "The task: go and look at a place - scout it, find out what goes on there, see it with their own eyes -"
                                  " and come back to tell. Choose where:\n"; break;
@@ -566,6 +572,11 @@ namespace
                  " hero has done, will hand it over when the task is done. Let the text and the DONE line tell of it.\n";
         s << "Write only words the quest giver speaks: no actions or gestures (no *nods*, no 'he smiles'), and never say"
              " what the hero does, says or feels.\n";
+        if (jp.arcLen)
+            s << "This task is chapter " << (jp.arcStep + 1) << " of " << jp.arcLen << " of one story this giver tells the hero"
+              << (jp.arcStep == 0 ? ": begin it - a trouble that will take several tasks to set right."
+                                  : jp.arcStep + 1 == jp.arcLen ? ": the last chapter, which brings the story to its end."
+                                                                : ": carry it on from the chapters before.") << "\n";
         s << "The TEXT tells a little story in three to five sentences: what happened, who is affected, why it matters to"
              " the giver. The DONE line answers what the hero did and closes that story in one or two sentences.\n";
         s << "Make it fit the giver's role and, if there is one, continue their story. Do not think out loud, do not explain."
@@ -705,10 +716,10 @@ namespace
     }
 
     // Three things to choose from: gear for this hero's class and level, of a quality the task deserves.
-    std::vector<uint32> PickRewards(Player* p, uint8 type)
+    std::vector<uint32> PickRewards(Player* p, uint8 type, bool finale = false)
     {
         static uint32 const odds[J_TYPES][4] = { { 55, 40, 5, 0 }, { 25, 55, 17, 3 }, { 25, 55, 17, 3 }, { 0, 40, 45, 15 }, { 45, 45, 10, 0 } };
-        uint32 const* o = odds[type < J_TYPES ? type : 0];
+        uint32 const* o = odds[finale ? J_BOUNTY : type < J_TYPES ? type : 0];   // a story's end pays like a bounty
         uint32 roll = Rand(1, 100), quality = ITEM_QUALITY_NORMAL;
         for (uint32 q = 0, acc = 0; q < 4; ++q)
             if (roll <= (acc += o[q])) { quality = ITEM_QUALITY_NORMAL + q; break; }
@@ -857,6 +868,10 @@ namespace
         }
         // objective 0 is the first creature slot, 4 the first item slot
         AreaOf(g_prey, entry, map, x, y, 250.0f, 25.0f, j.type == J_COLLECT ? 4 : 0, 3, 0, j.poi);
+        if (j.target2)
+            AreaOf(g_prey, j.target2, map, x, y, 250.0f, 25.0f, 1, 3, 2, j.poi);
+        if (j.target3)
+            AreaOf(g_prey, j.target3, map, x, y, 250.0f, 25.0f, 2, 3, 3, j.poi);
         AreaOf(g_givers, j.giver, map, x, y, 1.0f, 15.0f, -1, 1, 1, j.poi);
     }
 
@@ -936,10 +951,20 @@ namespace
             m->RewardChoiceItemCount[i] = item ? std::max<uint32>(1, std::min<uint32>(5, item == 4540 || item == 4541 || item == 4542 ||
                 item == 4544 || item == 4601 || item == 8950 ? 5 : (sObjectMgr->GetItemTemplate(item)->Class == ITEM_CLASS_CONSUMABLE ? 3 : 1))) : 0;
         }
+        for (uint32 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)   // a shell may last have held a mixed hunt
+        {
+            m->RequiredNpcOrGo[i] = 0;
+            m->RequiredNpcOrGoCount[i] = 0;
+            m->ObjectiveText[i].clear();
+        }
         if (j.type == J_KILL || j.type == J_BOUNTY)
         {
             m->RequiredNpcOrGo[0] = int32(j.target);
             m->RequiredNpcOrGoCount[0] = j.count;
+            m->RequiredNpcOrGo[1] = int32(j.target2);
+            m->RequiredNpcOrGoCount[1] = j.count2;
+            m->RequiredNpcOrGo[2] = int32(j.target3);
+            m->RequiredNpcOrGoCount[2] = j.count3;
         }
         else if (j.type == J_COLLECT)
         {
@@ -1009,11 +1034,12 @@ namespace
             rewards += (rewards.empty() ? "" : ",") + std::to_string(r);
         uint8 state = jp.state == S_ACTIVE ? S_ACTIVE : S_NONE;
         CharacterDatabase.Execute("REPLACE INTO `character_personal_journey` (`guid`, `enabled`, `state`, `type`, `shell`, "
-                                  "`giver`, `ender`, `target`, `count`, `zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished`, `tx`, `ty`, `tz`) "
-                                  "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', '{}', {}, {}, {}, {})",
+                                  "`giver`, `ender`, `target`, `count`, `zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished`, `tx`, `ty`, `tz`, `target2`, `count2`, `target3`, `count3`, `arc_giver`, `arc_step`, `arc_len`) "
+                                  "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', '{}', {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                                   guid, jp.enabled ? 1 : 0, state, q.type, state == S_ACTIVE ? q.shell : 0, q.giver, q.ender,
                                   q.target, q.count, q.zone, Esc(q.title), Esc(q.text), Esc(q.objective), Esc(q.progress),
-                                  Esc(q.done), Esc(story), rewards, jp.finished, q.tx, q.ty, q.tz);
+                                  Esc(q.done), Esc(story), rewards, jp.finished, q.tx, q.ty, q.tz, q.target2, q.count2,
+                                  q.target3, q.count3, jp.arcGiver, jp.arcStep, jp.arcLen);
     }
 
     void Load(Player* p)
@@ -1022,7 +1048,7 @@ namespace
         JPlayer& jp = g_players[guid];
         jp = JPlayer();
         QueryResult r = CharacterDatabase.Query("SELECT `enabled`, `state`, `type`, `shell`, `giver`, `ender`, `target`, `count`, "
-                                                "`zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished`, `tx`, `ty`, `tz` "
+                                                "`zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished`, `tx`, `ty`, `tz`, `target2`, `count2`, `target3`, `count3`, `arc_giver`, `arc_step`, `arc_len` "
                                                 "FROM `character_personal_journey` WHERE `guid` = {}", guid);
         if (!r)
             return;
@@ -1048,6 +1074,8 @@ namespace
                 jp.story.push_back(l);
         jp.finished = f[16].Get<uint32>();
         q.tx = f[17].Get<float>(); q.ty = f[18].Get<float>(); q.tz = f[19].Get<float>();
+        q.target2 = f[20].Get<uint32>(); q.count2 = f[21].Get<uint32>(); q.target3 = f[22].Get<uint32>(); q.count3 = f[23].Get<uint32>();
+        jp.arcGiver = f[24].Get<uint32>(); jp.arcStep = f[25].Get<uint32>(); jp.arcLen = f[26].Get<uint32>();
         std::istringstream rw(f[15].Get<std::string>());
         for (std::string r; std::getline(rw, r, ',');)
             if (uint32 id = uint32(std::strtoul(r.c_str(), nullptr, 10)); id && sObjectMgr->GetItemTemplate(id))
@@ -1150,7 +1178,9 @@ namespace
                     ++hits;
                 }
             }
-            if (hits == 1)
+            if (jp.pMixed)
+                pick = 1;
+            else if (hits == 1)
                 pick = named;
             else if (hits > 1 && pick >= 1 && pick <= jp.pChoices.size())
             {
@@ -1163,6 +1193,9 @@ namespace
             pick = 1;
         Choice const& c = jp.pChoices[pick - 1];
         jp.recent.push_back(c.entry);
+        if (jp.pMixed)
+            for (size_t i = 1; i < jp.pChoices.size(); ++i)
+                jp.recent.push_back(jp.pChoices[i].entry);
         while (jp.recent.size() > 10)
             jp.recent.pop_front();
         q.type = jp.q.type;
@@ -1178,6 +1211,19 @@ namespace
             q.target = c.entry;
             q.tx = c.x; q.ty = c.y; q.tz = c.z;
         }
+        else if (q.type == J_KILL && jp.pMixed)
+        {
+            q.ender = jp.pGiver;
+            q.target = jp.pChoices[0].entry;
+            q.count = Rand(3, 5);
+            q.target2 = jp.pChoices[1].entry;
+            q.count2 = Rand(3, 5);
+            if (jp.pChoices.size() > 2)
+            {
+                q.target3 = jp.pChoices[2].entry;
+                q.count3 = Rand(2, 4);
+            }
+        }
         else
         {
             q.ender = jp.pGiver;
@@ -1186,8 +1232,19 @@ namespace
         }
         if (q.title.size() > 60)
             q.title.resize(60);
+        if (jp.pMixed && q.title.empty())
+        {
+            std::string names = jp.pChoices[0].name + (jp.pChoices.size() > 2 ? ", " + jp.pChoices[1].name + " and " +
+                                jp.pChoices[2].name : " and " + jp.pChoices[1].name);
+            q.title = "Trouble on Every Side";
+            q.text = "It is not one pest out there, it is all of them at once: " + names + ". Every day they come closer to"
+                     " our homes, and we cannot be everywhere. Drive them back, all of them.";
+            q.objective = "Slay what troubles the land: " + names + ".";
+            q.progress = "Still out there, all of them? Hurry, please.";
+            q.done = "All of them driven back? Then we can sleep a little easier tonight. Thank you.";
+        }
         Fallback(q, q.type, jp.pGiverName, c);
-        q.rewards = PickRewards(p, q.type);
+        q.rewards = PickRewards(p, q.type, jp.arcLen && jp.arcStep + 1 == jp.arcLen);
         if (jp.pHeirloom)
             if (uint32 h = PickHeirloom(p))
             {
@@ -1212,8 +1269,29 @@ namespace
                 giver = c;
             jp.forceGiver.Clear();
         }
+        if (!giver && jp.arcLen && jp.arcStep < jp.arcLen)   // a story goes on with the one who tells it
+        {
+            std::list<Creature*> found;
+            GiverCheck check{ p, g_cfg.offerRadius };
+            Acore::CreatureListSearcher<GiverCheck> searcher(p, found, check);
+            Cell::VisitObjects(p, searcher, g_cfg.offerRadius);
+            for (Creature* c : found)
+                if (c->GetEntry() == jp.arcGiver)
+                    giver = c;
+            if (!giver)
+                return void(jp.nextTry = now + g_cfg.scanSeconds);   // wait for the hero to come back to them
+        }
         if (!giver)
             giver = FindGiver(p, jp.lastGiver);
+        if (!jp.arcLen || jp.arcStep >= jp.arcLen || jp.arcGiver != giver->GetEntry())
+        {
+            jp.arcLen = jp.arcStep = 0;
+            if (Rand(1, 100) <= g_cfg.arcChance)
+            {
+                jp.arcGiver = giver->GetEntry();
+                jp.arcLen = Rand(3, 5);
+            }
+        }
         if (!giver)
         {
             jp.nextTry = now + g_cfg.scanSeconds;
@@ -1277,6 +1355,9 @@ namespace
             if (roll <= Weight(role, t)) { type = t; break; }
             roll -= Weight(role, t);
         }
+        jp.pMixed = type == J_KILL && kinds[J_KILL].size() >= 2 && Rand(1, 100) <= 35;
+        if (jp.pMixed)   // a mixed hunt: two or three of the kinds around, all of them asked for
+            kinds[J_KILL].resize(std::min<size_t>(kinds[J_KILL].size(), Rand(2, 3)));
         jp.q = JQuest();
         jp.q.type = type;
         jp.lastType = type;
@@ -1485,6 +1566,7 @@ namespace
         g_cfg.bountyMinLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.BountyMinLevel", 10);
         g_cfg.exploreRadius = sConfigMgr->GetOption<float>("PersonalJourney.ExploreDistance", 1500.0f);
         g_cfg.exploreReach = std::max(10.0f, sConfigMgr->GetOption<float>("PersonalJourney.ExploreReach", 35.0f));
+        g_cfg.arcChance = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.StoryChance", 30));
         g_cfg.heirloomEvery = sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomEvery", 12);
         g_cfg.heirloomBountyPct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomBountyChance", 3));
         g_cfg.talkMin = sConfigMgr->GetOption<float>("PersonalJourney.VisitMinDistance", 120.0f);
@@ -1672,6 +1754,8 @@ public:
         }
         JPlayer& jp = it->second;
         ++jp.finished;
+        if (jp.arcLen && ++jp.arcStep >= jp.arcLen)
+            jp.arcLen = jp.arcStep = 0;   // the story is told
         jp.story.push_back(jp.q.title + ": " + jp.q.objective);
         while (jp.story.size() > 6)
             jp.story.pop_front();

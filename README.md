@@ -21,6 +21,8 @@ Each task offers three rewards to choose from, besides money and experience: gea
 
 The world map marks where the creatures live and where to turn the task in, as with any quest.
 
+A hunt may ask for two or three kinds of creature at once. A quest giver may also tell a story over three to five tasks; the last one ends it and pays like a bounty.
+
 After a message comes other work where there is any, so the journey does not turn into a postal round.
 
 Who gives what fits their role: a guard sends you to fight, a farmer rather asks for supplies. The server picks what

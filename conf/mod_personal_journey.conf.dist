@@ -62,6 +62,13 @@ PersonalJourney.BountyMinLevel = 10
 PersonalJourney.ExploreDistance = 1500
 PersonalJourney.ExploreReach = 35
 
+#    PersonalJourney.StoryChance
+#        Description: Percent chance that a quest giver starts a story told over three to five tasks: each one carries
+#                     it on, the last brings it to an end and pays like a bounty.
+#        Default:     30
+
+PersonalJourney.StoryChance = 30
+
 #    PersonalJourney.HeirloomEvery
 #    PersonalJourney.HeirloomBountyChance
 #        Description: Every so many finished journey tasks a chapter closes: the quest giver tells of an heirloom of
