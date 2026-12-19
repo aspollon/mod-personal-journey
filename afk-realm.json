@@ -1,5 +1,11 @@
 {
   "about": "Read by AFK Realm (https://github.com/aspollon/AFK-Realm) when it builds the server. The quests are written by mod-ollama-chat-coa's language model; without it they come in plain wording.",
   "patches": [],
-  "settings": []
+  "settings": [],
+  "client": {
+    "addons": [
+      "client/AddOns/PersonalJourney"
+    ],
+    "why": "A button beside the minimap that turns the personal journey on and off."
+  }
 }

@@ -34,6 +34,7 @@
 #include "WorldSession.h"
 
 #include <algorithm>
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <random>
@@ -45,7 +46,9 @@ using namespace Acore::ChatCommands;
 
 namespace
 {
-    enum JType : uint8 { J_TALK = 0, J_KILL = 1, J_COLLECT = 2, J_TYPES = 3 };
+    enum JType : uint8 { J_TALK = 0, J_KILL = 1, J_COLLECT = 2, J_BOUNTY = 3, J_TYPES = 4 };
+    // a bounty is a kill quest for one strong foe and borrows the kill shells
+    uint8 ShellKind(uint8 type) { return type == J_BOUNTY ? uint8(J_KILL) : type; }
     enum JState : uint8 { S_NONE = 0, S_PENDING = 1, S_OFFERED = 2, S_ACTIVE = 3 };
 
     struct Config
@@ -56,7 +59,9 @@ namespace
         uint32 shellsPerType = 300;
         uint32 scanSeconds = 10;
         float offerRadius = 40.0f;
-        float huntRadius = 160.0f;
+        float huntRadius = 900.0f;
+        float bountyRadius = 1500.0f;
+        uint32 bountyMinLevel = 10;
         float talkMin = 120.0f;
         float talkMax = 2500.0f;
         uint32 declineSeconds = 60;
@@ -90,6 +95,7 @@ namespace
         std::deque<std::string> story;   // the last quests, one line each, newest last
         time_t nextTry = 0, offeredAt = 0;
         uint32 lastGiver = 0, genId = 0, offerMap = 0;
+        uint8 lastType = 255;
         float offerX = 0, offerY = 0;
         // what the pending generation chose from
         uint32 pGiver = 0;
@@ -98,12 +104,14 @@ namespace
     };
 
     struct Spot { uint16 map; float x, y, z; uint32 entry; };
+    struct Prey { uint16 map; float x, y, z; uint32 entry; uint8 minLevel, maxLevel; bool elite; };
 
     struct Done { ObjectGuid::LowType guid; uint32 genId; bool ok; std::string text; };
 
     std::unordered_map<ObjectGuid::LowType, JPlayer> g_players;       // world thread
     std::unordered_map<uint32, ObjectGuid::LowType> g_shellOwner;     // world thread
     std::vector<Spot> g_givers;                                       // every quest giver spawn
+    std::vector<Prey> g_prey;                                         // every spawn that may be hunted
     std::unordered_map<uint32, std::vector<uint32>> g_loot;           // loot id -> common plain items
     std::mutex g_doneLock;
     std::vector<Done> g_done;                                         // filled by worker threads
@@ -201,10 +209,10 @@ namespace
     uint32 Weight(Role r, uint8 type)
     {
         static uint32 const w[4][J_TYPES] = {
-            { 4, 2, 4 },   // villager: talk, kill, collect
-            { 2, 6, 1 },   // guard
-            { 3, 3, 3 },   // trainer
-            { 4, 1, 4 },   // merchant
+            { 3, 3, 4, 1 },   // villager: talk, kill, collect, bounty
+            { 2, 6, 1, 3 },   // guard
+            { 2, 4, 3, 2 },   // trainer
+            { 3, 2, 5, 0 },   // merchant
         };
         return w[r][type];
     }
@@ -218,21 +226,6 @@ namespace
         {
             return c->IsAlive() && c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) && !c->IsHostileTo(p) && !c->IsInCombat() &&
                    p->IsWithinDist(c, r);
-        }
-    };
-
-    struct PreyCheck
-    {
-        Player* p; float r;
-        bool operator()(Creature* c) const
-        {
-            CreatureTemplate const* t = c->GetCreatureTemplate();
-            if (!c->IsAlive() || !c->IsHostileTo(p) || c->IsCritter() || c->IsPet() || c->IsTotem() || c->IsGuardian())
-                return false;
-            if (t->rank != CREATURE_ELITE_NORMAL || t->type == CREATURE_TYPE_CRITTER || t->type == CREATURE_TYPE_NOT_SPECIFIED)
-                return false;
-            int32 d = int32(c->GetLevel()) - int32(p->GetLevel());
-            return d >= -4 && d <= 2 && p->IsWithinDist(c, r);
         }
     };
 
@@ -252,19 +245,42 @@ namespace
         return best;
     }
 
-    std::vector<Choice> HuntChoices(Player* p)
+    // Hunting grounds come from the spawn table, not from what happens to be loaded around a town.
+    std::vector<Choice> HuntChoices(Player* p, bool elite)
     {
-        std::list<Creature*> found;
-        PreyCheck check{ p, g_cfg.huntRadius };
-        Acore::CreatureListSearcher<PreyCheck> searcher(p, found, check);
-        Cell::VisitObjects(p, searcher, g_cfg.huntRadius);
-        std::vector<Choice> out;
-        for (Creature* c : found)
+        FactionTemplateEntry const* mine = p->GetFactionTemplateEntry();
+        float range = elite ? g_cfg.bountyRadius : g_cfg.huntRadius;
+        int32 lvl = int32(p->GetLevel());
+        struct Near { Prey const* s; float d; bool fits; };
+        std::vector<Near> near;
+        for (Prey const& s : g_prey)
         {
-            if (std::any_of(out.begin(), out.end(), [&](Choice const& o) { return o.entry == c->GetEntry(); }))
+            if (s.map != p->GetMapId() || s.elite != elite)
                 continue;
-            out.push_back({ c->GetEntry(), 0, c->GetName(), "" });
-            if (out.size() >= 6)
+            float d = p->GetDistance2d(s.x, s.y);
+            if (d > range || d < 25.0f)
+                continue;
+            CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s.entry);
+            FactionTemplateEntry const* theirs = t ? sFactionTemplateStore.LookupEntry(t->faction) : nullptr;
+            if (!t || !theirs || !mine || !theirs->IsHostileTo(*mine))
+                continue;
+            bool fits = elite ? (int32(s.maxLevel) >= lvl - 3 && int32(s.minLevel) <= lvl + 1)
+                              : (int32(s.maxLevel) >= lvl - 5 && int32(s.minLevel) <= lvl + 2);
+            near.push_back({ &s, d, fits });
+        }
+        bool anyFits = std::any_of(near.begin(), near.end(), [](Near const& n) { return n.fits; });
+        if (elite && !anyFits)
+            return {};
+        // the level window may be off where World Journey rescales a zone: then simply the nearest
+        std::sort(near.begin(), near.end(), [](Near const& a, Near const& b) { return a.d < b.d; });
+        std::vector<Choice> out;
+        for (Near const& n : near)
+        {
+            if ((anyFits && !n.fits) || std::any_of(out.begin(), out.end(), [&](Choice const& o) { return o.entry == n.s->entry; }))
+                continue;
+            CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(n.s->entry);
+            out.push_back({ n.s->entry, 0, t->Name, PlaceOf(n.s->map, n.s->x, n.s->y, n.s->z) });
+            if (out.size() >= (elite ? 3u : 6u))
                 break;
         }
         return out;
@@ -284,7 +300,7 @@ namespace
                 ItemTemplate const* i = sObjectMgr->GetItemTemplate(item);
                 if (!i || std::any_of(out.begin(), out.end(), [&](Choice const& o) { return o.entry == item; }))
                     continue;
-                out.push_back({ item, c.entry, i->Name1, c.name });
+                out.push_back({ item, c.entry, i->Name1, c.name + " near " + c.where });
                 break;
             }
             if (out.size() >= 5)
@@ -327,10 +343,51 @@ namespace
 
     // ---- the words -------------------------------------------------------------------------------------------
 
+    // Reasoning models leave their thinking in the text: everything up to the last closing tag goes.
+    std::string StripThoughts(std::string text)
+    {
+        for (char const* close : { "</thought>", "</think>", "</thinking>", "</reasoning>" })
+        {
+            size_t at = Lower(text).rfind(close);
+            if (at != std::string::npos)
+                text = text.substr(at + std::strlen(close));
+        }
+        for (char const* open : { "<thought>", "<think>", "<thinking>", "<reasoning>" })
+        {
+            size_t at = Lower(text).find(open);
+            if (at != std::string::npos)
+                text = text.substr(0, at);   // an unclosed block is thinking that ran out of room
+        }
+        return text;
+    }
+
+    // A field the hero will read: no tags, no markup, no stray keys; empty when nothing usable is left.
+    std::string Clean(std::string v)
+    {
+        std::string out;
+        bool tag = false;
+        for (char c : v)
+        {
+            if (c == '<') { tag = true; continue; }
+            if (c == '>' && tag) { tag = false; continue; }
+            if (!tag && c != '*' && c != '`' && c != '#')
+                out += c;
+        }
+        while (!out.empty() && (out[0] == ' ' || out[0] == '"'))
+            out.erase(0, 1);
+        while (!out.empty() && (out.back() == ' ' || out.back() == '"' || out.back() == '\r'))
+            out.pop_back();
+        std::string l = Lower(out);
+        if (out.size() < 4 || HasAny(l, { "thought", "sentence", "max 6", "at most 6", "spoken by", "pick:", "title:", "objective:", "progress:", "done:", "text:" }))
+            return "";
+        return out;
+    }
+
+    // The last line that starts with the key: the answer comes after any drafts.
     std::string Line(std::string const& text, char const* key)
     {
         std::istringstream in(text);
-        std::string line, k = Lower(key);
+        std::string line, k = Lower(key), found;
         while (std::getline(in, line))
         {
             std::string l = line;
@@ -338,14 +395,11 @@ namespace
                 l.erase(0, 1);
             if (Lower(l).rfind(k + ":", 0) != 0)
                 continue;
-            std::string v = l.substr(k.size() + 1);
-            while (!v.empty() && (v[0] == ' ' || v[0] == '*' || v[0] == '"'))
-                v.erase(0, 1);
-            while (!v.empty() && (v.back() == ' ' || v.back() == '*' || v.back() == '"' || v.back() == '\r'))
-                v.pop_back();
-            return v;
+            std::string v = Clean(l.substr(k.size() + 1));
+            if (!v.empty() || found.empty())
+                found = v;
         }
-        return "";
+        return found;
     }
 
     std::string BuildPrompt(Player* p, JPlayer const& jp, Creature* giver, uint8 type, std::vector<Choice> const& choices)
@@ -372,24 +426,30 @@ namespace
         {
             case J_TALK: s << "The task: carry a message or news to someone in another place. Choose who:\n"; break;
             case J_KILL: s << "The task: drive off creatures that trouble the area. Choose which:\n"; break;
+            case J_BOUNTY: s << "The task: bring down one strong, dangerous foe; the hero may want companions for it. Choose which:\n"; break;
             default: s << "The task: bring back things these creatures carry. Choose what:\n"; break;
         }
         for (size_t i = 0; i < choices.size(); ++i)
         {
             s << (i + 1) << ". " << choices[i].name;
-            if (type == J_TALK) s << " in " << choices[i].where;
+            if (type == J_TALK || type == J_KILL || type == J_BOUNTY) s << (type == J_TALK ? " in " : " near ") << choices[i].where;
             if (type == J_COLLECT) s << " (carried by " << choices[i].where << ")";
             s << "\n";
         }
-        s << "Make it fit the giver's role and, if there is one, continue their story. Reply with exactly these lines and"
-             " nothing else:\n"
-             "PICK: <number from the list>\n"
-             "TITLE: <title, at most 6 words>\n"
-             "TEXT: <what the quest giver says to the hero, 2 to 4 sentences>\n"
-             "OBJECTIVE: <one short sentence: what the hero must do>\n"
-             "PROGRESS: <one sentence the quest giver says if the hero returns before it is done>\n"
-             "DONE: <one or two sentences said when the hero completes it"
-          << (type == J_TALK ? ", spoken by the person who receives the message" : ", spoken by the quest giver") << ">\n";
+        s << "Make it fit the giver's role and, if there is one, continue their story. Do not think out loud, do not explain."
+             " Reply with exactly six lines, each starting with its key, filled with your own words, like this example:\n"
+             "PICK: 2\n"
+             "TITLE: Smoke over the Old Mill\n"
+             "TEXT: You there, you have the look of someone who can handle themselves. Something has been setting fires near"
+             " the old mill, and my men are spread thin. Will you look into it?\n"
+             "OBJECTIVE: Find out who is setting fires near the old mill.\n"
+             "PROGRESS: Any news from the mill? Every night the smoke grows thicker.\n"
+             "DONE: "
+          << (type == J_TALK ? "A message for me? Ah, I had hoped for word from that quarter. Thank you, friend."
+                             : "So that was the cause. You have done this town a real service.")
+          << "\n"
+             "Now write the lines for this quest, the DONE line "
+          << (type == J_TALK ? "spoken by the person who receives the message." : "spoken by the quest giver.") << "\n";
         return s.str();
     }
 
@@ -411,6 +471,13 @@ namespace
                 if (q.objective.empty()) q.objective = "Slay " + std::to_string(q.count) + " " + c.name + ".";
                 if (q.done.empty()) q.done = "Well done. The roads are a little safer now.";
                 break;
+            case J_BOUNTY:
+                if (q.title.empty()) q.title = "A Price on " + c.name;
+                if (q.text.empty()) q.text = "There is a beast of a foe out near " + c.where + ": " + c.name + ". Few come back from it."
+                                             " Bring it down, and take friends if you are wise.";
+                if (q.objective.empty()) q.objective = "Slay " + c.name + ".";
+                if (q.done.empty()) q.done = "It is truly dead? Then the whole place owes you a debt.";
+                break;
             default:
                 if (q.title.empty()) q.title = "Supplies Wanted";
                 if (q.text.empty()) q.text = "I am short of " + c.name + ". The " + c.where + " around here carry it, if you are"
@@ -426,7 +493,7 @@ namespace
 
     uint32 FreeShell(uint8 type)
     {
-        uint32 first = g_cfg.shellFirst + type * g_cfg.shellsPerType;
+        uint32 first = g_cfg.shellFirst + ShellKind(type) * g_cfg.shellsPerType;
         for (uint32 id = first; id < first + g_cfg.shellsPerType; ++id)
             if (!g_shellOwner.count(id) && sObjectMgr->GetQuestTemplate(id))
                 return id;
@@ -455,7 +522,7 @@ namespace
     int32 MoneyFor(Player* p, uint8 type)
     {
         uint32 m = p->GetLevel() * g_cfg.moneyPerLevel;
-        return int32(type == J_TALK ? m * 2 / 3 : m);
+        return int32(type == J_TALK ? m * 2 / 3 : type == J_BOUNTY ? m * 3 : m);
     }
 
     // Writes the character's quest into his shell and tells his client. World thread.
@@ -466,7 +533,7 @@ namespace
             return;
         QuestAccess::Of(q)->Fill(j, MoneyFor(p, j.type));
         Quest* m = const_cast<Quest*>(q);
-        if (j.type == J_KILL)
+        if (j.type == J_KILL || j.type == J_BOUNTY)
         {
             m->RequiredNpcOrGo[0] = int32(j.target);
             m->RequiredNpcOrGoCount[0] = j.count;
@@ -582,7 +649,7 @@ namespace
     }
 
     // The model's answer (or none) turned into the quest. World thread.
-    void Finish(Player* p, JPlayer& jp, bool ok, std::string const& text)
+    void Finish(Player* p, JPlayer& jp, bool ok, std::string const& raw)
     {
         if (jp.pChoices.empty())
         {
@@ -591,6 +658,7 @@ namespace
         }
         uint32 pick = 1;
         JQuest q;
+        std::string text = StripThoughts(raw);
         if (ok)
         {
             pick = uint32(std::atoi(Line(text, "PICK").c_str()));
@@ -600,6 +668,8 @@ namespace
             q.progress = Line(text, "PROGRESS");
             q.done = Line(text, "DONE");
         }
+        if (Lower(q.title + q.text).find("old mill") != std::string::npos)   // the prompt's example, copied
+            q.title = q.text = q.objective = q.progress = q.done = "";
         if (pick < 1 || pick > jp.pChoices.size())
             pick = 1;
         Choice const& c = jp.pChoices[pick - 1];
@@ -614,7 +684,7 @@ namespace
         {
             q.ender = jp.pGiver;
             q.target = c.entry;
-            q.count = q.type == J_KILL ? Rand(5, 9) : Rand(4, 7);
+            q.count = q.type == J_BOUNTY ? 1 : q.type == J_KILL ? Rand(5, 9) : Rand(4, 7);
         }
         if (q.title.size() > 60)
             q.title.resize(60);
@@ -632,8 +702,12 @@ namespace
             return;
         }
         Role role = RoleOf(giver->GetCreatureTemplate());
-        std::vector<Choice> prey = HuntChoices(p);
-        std::vector<Choice> kinds[J_TYPES] = { VisitChoices(p, giver->GetEntry()), prey, GatherChoices(prey) };
+        std::vector<Choice> prey = HuntChoices(p, false);
+        std::vector<Choice> kinds[J_TYPES] = { VisitChoices(p, giver->GetEntry()), prey, GatherChoices(prey),
+                                               p->GetLevel() >= g_cfg.bountyMinLevel ? HuntChoices(p, true) : std::vector<Choice>() };
+        // after a message, a different kind of work: the journey should not be a postal round
+        if (jp.lastType == J_TALK && (!kinds[J_KILL].empty() || !kinds[J_COLLECT].empty()))
+            kinds[J_TALK].clear();
         uint32 total = 0;
         for (uint8 t = 0; t < J_TYPES; ++t)
             if (!kinds[t].empty())
@@ -654,6 +728,7 @@ namespace
         }
         jp.q = JQuest();
         jp.q.type = type;
+        jp.lastType = type;
         jp.pGiver = giver->GetEntry();
         jp.pGiverName = giver->GetName();
         jp.pChoices = kinds[type];
@@ -728,6 +803,21 @@ namespace
             if (t && (t->npcflag & UNIT_NPC_FLAG_QUESTGIVER) && !(t->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER))
                 g_givers.push_back({ data.mapid, data.posX, data.posY, data.posZ, data.id });
         }
+        g_prey.clear();
+        for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
+        {
+            CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(data.id);
+            if (!t || t->npcflag || (t->flags_extra & (CREATURE_FLAG_EXTRA_TRIGGER | CREATURE_FLAG_EXTRA_CIVILIAN)) ||
+                (t->unit_flags & (UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE)) ||
+                t->type == CREATURE_TYPE_CRITTER || t->type == CREATURE_TYPE_NOT_SPECIFIED || t->type == CREATURE_TYPE_TOTEM ||
+                (t->rank != CREATURE_ELITE_NORMAL && t->rank != CREATURE_ELITE_ELITE))
+                continue;
+            MapEntry const* m = sMapStore.LookupEntry(data.mapid);
+            if (!m || m->Instanceable())
+                continue;
+            g_prey.push_back({ data.mapid, data.posX, data.posY, data.posZ, data.id, t->minlevel, t->maxlevel,
+                               t->rank == CREATURE_ELITE_ELITE });
+        }
         g_loot.clear();
         if (QueryResult r = WorldDatabase.Query(
                 "SELECT clt.`Entry`, clt.`Item` FROM `creature_loot_template` clt JOIN `item_template` it ON it.`entry` = clt.`Item` "
@@ -749,8 +839,8 @@ namespace
                 g_shellOwner[f[1].Get<uint32>()] = f[0].Get<uint32>();
             } while (r->NextRow());
         }
-        LOG_INFO("server.loading", ">> Personal Journey: {} quest givers to visit, {} loot tables to gather from, {} shells lent.",
-                 g_givers.size(), g_loot.size(), g_shellOwner.size());
+        LOG_INFO("server.loading", ">> Personal Journey: {} quest givers to visit, {} spawns to hunt, {} loot tables to gather from, {} shells lent.",
+                 g_givers.size(), g_prey.size(), g_loot.size(), g_shellOwner.size());
     }
 
     void LoadConfig()
@@ -761,13 +851,23 @@ namespace
         g_cfg.shellsPerType = sConfigMgr->GetOption<uint32>("PersonalJourney.ShellsPerKind", 300);
         g_cfg.scanSeconds = std::max<uint32>(3, sConfigMgr->GetOption<uint32>("PersonalJourney.ScanSeconds", 10));
         g_cfg.offerRadius = sConfigMgr->GetOption<float>("PersonalJourney.GiverRange", 40.0f);
-        g_cfg.huntRadius = sConfigMgr->GetOption<float>("PersonalJourney.HuntRange", 160.0f);
+        g_cfg.huntRadius = sConfigMgr->GetOption<float>("PersonalJourney.HuntDistance", 900.0f);
+        g_cfg.bountyRadius = sConfigMgr->GetOption<float>("PersonalJourney.BountyDistance", 1500.0f);
+        g_cfg.bountyMinLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.BountyMinLevel", 10);
         g_cfg.talkMin = sConfigMgr->GetOption<float>("PersonalJourney.VisitMinDistance", 120.0f);
         g_cfg.talkMax = sConfigMgr->GetOption<float>("PersonalJourney.VisitMaxDistance", 2500.0f);
         g_cfg.declineSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.DeclineCooldown", 60);
         g_cfg.offerSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.OfferLifetime", 900);
         g_cfg.moneyPerLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.CopperPerLevel", 40);
         g_cfg.maxTokens = sConfigMgr->GetOption<uint32>("PersonalJourney.MaxTokens", 450);
+    }
+
+    // Tells the client add-on whether the journey is on: an addon whisper to oneself, prefix PJ.
+    void SendState(Player* p, bool on)
+    {
+        WorldPacket data;
+        ChatHandler::BuildChatPacket(data, CHAT_MSG_WHISPER, LANG_ADDON, p, p, on ? "PJ\tON" : "PJ\tOFF");
+        p->SendDirectMessage(&data);
     }
 
     bool Journeying(Player const* p)
@@ -813,7 +913,10 @@ public:
     void OnPlayerLogin(Player* player) override
     {
         if (g_cfg.enabled && !player->GetSession()->IsBot())
+        {
             Load(player);
+            SendState(player, g_players[player->GetGUID().GetCounter()].enabled);
+        }
     }
 
     void OnPlayerLogout(Player* player) override
@@ -892,7 +995,10 @@ public:
         if (!IsShell(quest->GetQuestId()))
             return;
         QuestXPEntry const* row = sQuestXPStore.LookupEntry(player->GetLevel());
-        uint32 base = row ? row->Exp[ShellType(quest->GetQuestId()) == J_TALK ? 4 : 5] : player->GetLevel() * 50;
+        auto it = g_players.find(player->GetGUID().GetCounter());
+        uint8 type = it != g_players.end() && it->second.q.shell == quest->GetQuestId() ? it->second.q.type : ShellType(quest->GetQuestId());
+        uint32 col = type == J_TALK ? 4 : type == J_BOUNTY ? 6 : 5;
+        uint32 base = row ? row->Exp[col] : player->GetLevel() * 50;
         xp = base;
     }
 };
@@ -910,6 +1016,7 @@ public:
             { "off",    HandleOff,    SEC_PLAYER, Console::No },
             { "new",    HandleNew,    SEC_PLAYER, Console::No },
             { "status", HandleStatus, SEC_PLAYER, Console::No },
+            { "sync",   HandleSync,   SEC_PLAYER, Console::No },
         };
         static ChatCommandTable root = { { "journey", journey } };
         return root;
@@ -937,6 +1044,7 @@ public:
         handler->SendSysMessage("|cffe6c35c[Journey]|r Your own journey begins. The usual tasks are hidden from you now; look for"
                                 " people near you who have something to ask.");
         PlayerAccess::Marks(handler->GetSession()->GetPlayer());
+        SendState(handler->GetSession()->GetPlayer(), true);
         return true;
     }
 
@@ -951,6 +1059,7 @@ public:
         Save(handler->GetSession()->GetPlayer()->GetGUID().GetCounter(), *jp);
         handler->SendSysMessage("|cffe6c35c[Journey]|r The usual tasks are back. A journey task you hold stays in your log.");
         PlayerAccess::Marks(handler->GetSession()->GetPlayer());
+        SendState(handler->GetSession()->GetPlayer(), false);
         return true;
     }
 
@@ -968,6 +1077,15 @@ public:
         jp->nextTry = 0;
         PlayerAccess::Marks(handler->GetSession()->GetPlayer());
         handler->SendSysMessage("|cffe6c35c[Journey]|r Someone near you will think of something else.");
+        return true;
+    }
+
+    // the add-on asks once its UI is up; the login whisper may arrive before it
+    static bool HandleSync(ChatHandler* handler)
+    {
+        Player* p = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (p && g_cfg.enabled)
+            SendState(p, Journeying(p));
         return true;
     }
 

@@ -21,7 +21,7 @@ PersonalJourney.HideStandardQuests = 1
 
 #    PersonalJourney.ShellFirstId
 #    PersonalJourney.ShellsPerKind
-#        Description: The reserved quest ids. Each kind (carry word, slay, gather) has ShellsPerKind ids from
+#        Description: The reserved quest ids. Each kind (carry word, slay - bounties included - , gather) has ShellsPerKind ids from
 #                     ShellFirstId on; one is lent to each character while he holds a task. Change only together
 #                     with the shells in data/sql/db-world.
 #        Default:     9900001, 300
@@ -36,13 +36,23 @@ PersonalJourney.ShellsPerKind = 300
 PersonalJourney.ScanSeconds = 10
 
 #    PersonalJourney.GiverRange
-#    PersonalJourney.HuntRange
-#        Description: How close (yards) a quest giver must stand to offer a task, and how far around the hero
-#                     creatures count for slaying and gathering.
-#        Default:     40, 160
+#    PersonalJourney.HuntDistance
+#    PersonalJourney.BountyDistance
+#        Description: How close (yards) a quest giver must stand to offer a task; how far from the hero the
+#                     creatures to slay or to gather from may live (taken from the spawn table, so a town's
+#                     quest giver can send the hero out into the fields); and how far a strong foe for a
+#                     bounty may live.
+#        Default:     40, 900, 1500
 
 PersonalJourney.GiverRange = 40
-PersonalJourney.HuntRange = 160
+PersonalJourney.HuntDistance = 900
+PersonalJourney.BountyDistance = 1500
+
+#    PersonalJourney.BountyMinLevel
+#        Description: From this level on, a quest giver may also put a price on one strong (elite) foe nearby.
+#        Default:     10
+
+PersonalJourney.BountyMinLevel = 10
 
 #    PersonalJourney.VisitMinDistance
 #    PersonalJourney.VisitMaxDistance

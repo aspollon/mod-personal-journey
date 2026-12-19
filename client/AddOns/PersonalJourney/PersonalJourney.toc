@@ -1,0 +1,6 @@
+## Interface: 30300
+## Title: Personal Journey
+## Notes: A button to start or end your own journey: quests written for you instead of the usual ones.
+## Author: aspollon
+## SavedVariablesPerCharacter: PersonalJourneyDB
+PersonalJourney.lua

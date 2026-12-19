@@ -10,12 +10,21 @@ the story so far. One task at a time; finish it and the next chapter follows, of
 ## Kinds of task
 
 - **Carry word**: bring a message to someone in another place, and turn it in there.
-- **Slay**: drive off creatures around the giver.
+- **Slay**: drive off creatures that live out in the land around the giver.
 - **Gather**: bring things those creatures carry.
+- **Bounty** (from level 10): bring down one strong, elite foe nearby; better paid, and best done with friends.
+
+After a message comes other work where there is any, so the journey does not turn into a postal round.
 
 Who gives what fits their role: a guard sends you to fight, a farmer rather asks for supplies. The server picks what
 is possible (people near, creatures around, people elsewhere); the model only chooses among it and writes the words.
 Money and experience are the server's. Without a language model, or when it is busy, the task comes in plain wording.
+
+## The button
+
+The client add-on `PersonalJourney` (AFK Realm copies it into the client) puts a map button beside the minimap:
+click it to turn your journey on or off, shift-drag it to move it. It lights up while the journey is on, and it only
+appears on a realm that runs this module.
 
 ## Commands
 
