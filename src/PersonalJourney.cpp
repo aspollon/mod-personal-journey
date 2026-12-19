@@ -56,7 +56,8 @@ namespace
     enum JType : uint8 { J_TALK = 0, J_KILL = 1, J_COLLECT = 2, J_BOUNTY = 3, J_EXPLORE = 4, J_TYPES = 5 };
     // a bounty is a kill quest for one strong foe and borrows the kill shells
     uint8 ShellKind(uint8 type) { return type == J_BOUNTY ? uint8(J_KILL) : type == J_EXPLORE ? uint8(3) : type; }
-    constexpr uint8 ShellKinds = 4;   // talk, kill (bounties too), collect, explore
+    constexpr uint8 ShellKinds = 4;
+    constexpr uint32 ExploreCredit = 1;   // "Waypoint", a creature nobody meets: the explore shells' credit   // talk, kill (bounties too), collect, explore
     enum JState : uint8 { S_NONE = 0, S_PENDING = 1, S_OFFERED = 2, S_ACTIVE = 3 };
 
     struct Config
@@ -79,7 +80,7 @@ namespace
         uint32 declineSeconds = 60;
         uint32 offerSeconds = 900;
         uint32 moneyPerLevel = 40;
-        uint32 maxTokens = 450;
+        uint32 maxTokens = 1200;
     } g_cfg;
 
     // A quest giver, a creature to hunt, an item to gather or a person to visit: what the model may pick from.
@@ -121,7 +122,10 @@ namespace
         uint32 pGiver = 0;
         std::string pGiverName;
         ObjectGuid pGiverGuid;
-        ObjectGuid forceGiver;          // the next task comes from this one (a talk asked for it, or a decline)
+        ObjectGuid forceGiver;
+        std::string pPrompt;            // kept for one more try when the answer comes back broken
+        bool pRetried = false;
+        std::deque<uint32> recent;      // the last targets, never offered again soon          // the next task comes from this one (a talk asked for it, or a decline)
         std::vector<Choice> pChoices;
     };
 
@@ -556,6 +560,8 @@ namespace
                  " hero has done, will hand it over when the task is done. Let the text and the DONE line tell of it.\n";
         s << "Write only words the quest giver speaks: no actions or gestures (no *nods*, no 'he smiles'), and never say"
              " what the hero does, says or feels.\n";
+        s << "The TEXT tells a little story in three to five sentences: what happened, who is affected, why it matters to"
+             " the giver. The DONE line answers what the hero did and closes that story in one or two sentences.\n";
         s << "Make it fit the giver's role and, if there is one, continue their story. Do not think out loud, do not explain."
              " Reply with exactly six lines, each starting with its key, filled with your own words, like this example:\n"
              "PICK: 2\n"
@@ -934,6 +940,12 @@ namespace
             m->RequiredItemId[0] = j.target;
             m->RequiredItemCount[0] = j.count;
         }
+        else if (j.type == J_EXPLORE)   // a credit slot, so the log counts it and the map draws its area
+        {
+            m->RequiredNpcOrGo[0] = int32(ExploreCredit);
+            m->RequiredNpcOrGoCount[0] = 1;
+            m->ObjectiveText[0] = j.objective.size() > 60 ? j.objective.substr(0, 60) : j.objective;
+        }
         g_shellOwner[j.shell] = p->GetGUID().GetCounter();
         Lent& l = g_lent[j.shell];
         l.giver = j.giver; l.ender = j.ender; l.poi = j.poi;
@@ -1099,9 +1111,30 @@ namespace
         }
         if (Lower(q.title + q.text).find("old mill") != std::string::npos)   // the prompt's example, copied
             q.title = q.text = q.objective = q.progress = q.done = "";
+        bool whole = !q.title.empty() && q.text.size() >= 60 && !q.done.empty() && !q.objective.empty();
+        if (!whole && !jp.pRetried && !jp.pPrompt.empty())
+        {
+            // one more try before the plain wording: a half-written quest reads worse than either
+            jp.pRetried = true;
+            uint32 gen = ++jp.genId;
+            ObjectGuid::LowType guid = p->GetGUID().GetCounter();
+            std::string again = jp.pPrompt + "Your last answer could not be used. Write all six lines, each on its own line"
+                                             " and starting with its key, and nothing else.\n";
+            if (CoaChatBridge::Generate(again, g_cfg.maxTokens, [guid, gen](bool ok2, std::string const& t2)
+                {
+                    std::lock_guard<std::mutex> lock(g_doneLock);
+                    g_done.push_back({ guid, gen, ok2, t2 });
+                }))
+                return;
+        }
+        if (!whole)   // all from the plain wording, so the story hangs together
+            q.title = q.text = q.objective = q.progress = q.done = "";
         if (pick < 1 || pick > jp.pChoices.size())
             pick = 1;
         Choice const& c = jp.pChoices[pick - 1];
+        jp.recent.push_back(c.entry);
+        while (jp.recent.size() > 10)
+            jp.recent.pop_front();
         q.type = jp.q.type;
         q.giver = jp.pGiver;
         if (q.type == J_TALK)
@@ -1164,8 +1197,19 @@ namespace
         // after a message, a different kind of work: the journey should not be a postal round
         if (jp.lastType == J_TALK && (!kinds[J_KILL].empty() || !kinds[J_COLLECT].empty()))
             kinds[J_TALK].clear();
-        for (auto& k : kinds)   // not the same person, creature or thing again
-            k.erase(std::remove_if(k.begin(), k.end(), [&](Choice const& c) { return c.entry == jp.declinedTarget; }), k.end());
+        for (auto& k : kinds)   // not the same person, creature, thing or place again soon
+        {
+            auto seen = [&](Choice const& c)
+            {
+                return c.entry == jp.declinedTarget || std::find(jp.recent.begin(), jp.recent.end(), c.entry) != jp.recent.end();
+            };
+            std::vector<Choice> fresh;
+            for (Choice const& c : k)
+                if (!seen(c))
+                    fresh.push_back(c);
+            if (!fresh.empty())
+                k = fresh;
+        }
         if (jp.declinedType < J_TYPES)
         {
             bool other = false;
@@ -1209,6 +1253,8 @@ namespace
         if (jp.pHeirloom && !PickHeirloom(p))
             jp.pHeirloom = false;   // nothing left that fits him: an ordinary chapter
         std::string prompt = BuildPrompt(p, jp, giver, type, jp.pChoices);
+        jp.pPrompt = prompt;
+        jp.pRetried = false;
         bool sent = CoaChatBridge::Generate(prompt, g_cfg.maxTokens, [guid, gen](bool ok, std::string const& text)
         {
             std::lock_guard<std::mutex> lock(g_doneLock);
@@ -1244,7 +1290,10 @@ namespace
                 Player* p = ObjectAccessor::FindPlayerByLowGUID(h);
                 if (p && p->IsInWorld() && p->GetMapId() == l.map && p->GetQuestStatus(shell) == QUEST_STATUS_INCOMPLETE &&
                     p->GetDistance2d(l.x, l.y) <= g_cfg.exploreReach && std::fabs(p->GetPositionZ() - l.z) < 60.0f)
+                {
+                    p->KilledMonsterCredit(ExploreCredit);
                     p->AreaExploredOrEventHappens(shell);
+                }
             }
         }
         time_t now = GameTime::GetGameTime().count();
@@ -1404,7 +1453,7 @@ namespace
         g_cfg.declineSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.DeclineCooldown", 60);
         g_cfg.offerSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.OfferLifetime", 900);
         g_cfg.moneyPerLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.CopperPerLevel", 40);
-        g_cfg.maxTokens = sConfigMgr->GetOption<uint32>("PersonalJourney.MaxTokens", 450);
+        g_cfg.maxTokens = sConfigMgr->GetOption<uint32>("PersonalJourney.WriterTokens", 1200);
     }
 
     // Tells the client add-on whether the journey is on: an addon whisper to oneself, prefix PJ.

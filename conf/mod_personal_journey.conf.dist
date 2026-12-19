@@ -101,8 +101,9 @@ PersonalJourney.OfferLifetime = 900
 
 PersonalJourney.CopperPerLevel = 40
 
-#    PersonalJourney.MaxTokens
-#        Description: How long the model's answer for one task may be.
-#        Default:     450
+#    PersonalJourney.WriterTokens
+#        Description: The longest answer the language model may give when it writes a quest. Models that think before
+#                     they answer spend part of it on thinking, so leave room. A broken answer is asked for once more.
+#        Default:     1200
 
-PersonalJourney.MaxTokens = 450
+PersonalJourney.WriterTokens = 1200
