@@ -1,0 +1,78 @@
+[worldserver]
+
+########################################
+# mod-personal-journey
+########################################
+#
+#    PersonalJourney.Enable
+#        Description: Quests written for one character by the language model of mod-ollama-chat-coa. A player turns
+#                     his own journey on with .journey on. Without the language model the quests are still made, in
+#                     plain wording.
+#        Default:     1
+
+PersonalJourney.Enable = 1
+
+#    PersonalJourney.HideStandardQuests
+#        Description: A character on his journey gets no standard quests (the bots keep theirs). Quests already in
+#                     his log stay.
+#        Default:     1
+
+PersonalJourney.HideStandardQuests = 1
+
+#    PersonalJourney.ShellFirstId
+#    PersonalJourney.ShellsPerKind
+#        Description: The reserved quest ids. Each kind (carry word, slay, gather) has ShellsPerKind ids from
+#                     ShellFirstId on; one is lent to each character while he holds a task. Change only together
+#                     with the shells in data/sql/db-world.
+#        Default:     9900001, 300
+
+PersonalJourney.ShellFirstId = 9900001
+PersonalJourney.ShellsPerKind = 300
+
+#    PersonalJourney.ScanSeconds
+#        Description: How often a character without a task is looked at for someone nearby who could give one.
+#        Default:     10
+
+PersonalJourney.ScanSeconds = 10
+
+#    PersonalJourney.GiverRange
+#    PersonalJourney.HuntRange
+#        Description: How close (yards) a quest giver must stand to offer a task, and how far around the hero
+#                     creatures count for slaying and gathering.
+#        Default:     40, 160
+
+PersonalJourney.GiverRange = 40
+PersonalJourney.HuntRange = 160
+
+#    PersonalJourney.VisitMinDistance
+#    PersonalJourney.VisitMaxDistance
+#        Description: How far away (yards) the person who receives a message may stand.
+#        Default:     120, 2500
+
+PersonalJourney.VisitMinDistance = 120
+PersonalJourney.VisitMaxDistance = 2500
+
+#    PersonalJourney.DeclineCooldown
+#        Description: Seconds before a new task comes after one is abandoned.
+#        Default:     60
+
+PersonalJourney.DeclineCooldown = 60
+
+#    PersonalJourney.OfferLifetime
+#        Description: Seconds an offered task waits to be taken. It lapses sooner when the hero walks on.
+#        Default:     900
+
+PersonalJourney.OfferLifetime = 900
+
+#    PersonalJourney.CopperPerLevel
+#        Description: The money of a task, per character level (a message pays two thirds of it). Experience comes
+#                     from the game's own table for quests of the hero's level.
+#        Default:     40
+
+PersonalJourney.CopperPerLevel = 40
+
+#    PersonalJourney.MaxTokens
+#        Description: How long the model's answer for one task may be.
+#        Default:     450
+
+PersonalJourney.MaxTokens = 450
