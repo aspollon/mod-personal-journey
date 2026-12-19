@@ -276,8 +276,25 @@ namespace
 
     // Can the hero get there on foot? Inside his own zone, yes. Into another zone only where the navigation mesh finds
     // a way that is not much longer than the straight line: a mountain range or the sea between says no.
+    // Is the land around a spot meant for the hero's level? World Journey writes each zone's levels into the creature
+    // templates, so the creatures living there tell; with none around, the place is taken as harmless.
+    bool Suits(Player* p, uint16 map, float x, float y)
+    {
+        uint32 n = 0, sum = 0;
+        for (Prey const& s : g_prey)
+            if (s.map == map && !s.elite && std::fabs(s.x - x) < 200.0f && std::fabs(s.y - y) < 200.0f)
+            {
+                sum += s.minLevel;
+                if (++n >= 30)
+                    break;
+            }
+        return !n || sum / n <= p->GetLevel() + 3;
+    }
+
     bool Reachable(Player* p, uint16 map, float x, float y, float z)
     {
+        if (!Suits(p, map, x, y))
+            return false;
         if (sMapMgr->GetZoneId(PHASEMASK_NORMAL, map, x, y, z) == p->GetZoneId())
             return true;
         PathGenerator path(p);
