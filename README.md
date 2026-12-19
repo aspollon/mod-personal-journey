@@ -14,6 +14,8 @@ the story so far. One task at a time; finish it and the next chapter follows, of
 - **Gather**: bring things those creatures carry.
 - **Bounty** (from level 10): bring down one strong, elite foe nearby; better paid, and best done with friends.
 
+The world map marks where the creatures live and where to turn the task in, as with any quest.
+
 After a message comes other work where there is any, so the journey does not turn into a postal round.
 
 Who gives what fits their role: a guard sends you to fight, a farmer rather asks for supplies. The server picks what

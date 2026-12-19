@@ -28,12 +28,15 @@
 #include "MapMgr.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "Opcodes.h"
+#include "WorldPacket.h"
 #include "Player.h"
 #include "QuestDef.h"
 #include "ScriptMgr.h"
 #include "WorldSession.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -85,6 +88,7 @@ namespace
         uint32 shell = 0;
         uint32 giver = 0, ender = 0, target = 0, count = 0, zone = 0;
         std::string title, text, objective, progress, done;
+        std::vector<QuestPOI> poi;   // where the map shows it; worked out again on every Apply
     };
 
     struct JPlayer
@@ -113,6 +117,8 @@ namespace
     std::vector<Spot> g_givers;                                       // every quest giver spawn
     std::vector<Prey> g_prey;                                         // every spawn that may be hunted
     std::unordered_map<uint32, std::vector<uint32>> g_loot;           // loot id -> common plain items
+    std::unordered_map<uint32, uint32> g_mapArea;                     // zone -> its WorldMapArea id
+    uint32 g_nextShell[J_TYPES] = {};                                 // round robin: the client caches a quest's map areas
     std::mutex g_doneLock;
     std::vector<Done> g_done;                                         // filled by worker threads
     std::mt19937 g_rng{ std::random_device{}() };
@@ -143,7 +149,7 @@ namespace
         static void Marks(Player* p) { static_cast<PlayerAccess*>(p)->SendQuestGiverStatusMultiple(); }
     };
 
-    bool IsShell(uint32 id) { return id >= g_cfg.shellFirst && id < g_cfg.shellFirst + g_cfg.shellsPerType * J_TYPES; }
+    bool IsShell(uint32 id) { return id >= g_cfg.shellFirst && id < g_cfg.shellFirst + g_cfg.shellsPerType * 3; }   // talk, kill, collect
     uint8 ShellType(uint32 id) { return uint8((id - g_cfg.shellFirst) / g_cfg.shellsPerType); }
 
     std::string Lower(std::string s)
@@ -493,10 +499,17 @@ namespace
 
     uint32 FreeShell(uint8 type)
     {
-        uint32 first = g_cfg.shellFirst + ShellKind(type) * g_cfg.shellsPerType;
-        for (uint32 id = first; id < first + g_cfg.shellsPerType; ++id)
+        uint8 kind = ShellKind(type);
+        uint32 first = g_cfg.shellFirst + kind * g_cfg.shellsPerType;
+        for (uint32 i = 0; i < g_cfg.shellsPerType; ++i)
+        {
+            uint32 id = first + (g_nextShell[kind] + i) % g_cfg.shellsPerType;
             if (!g_shellOwner.count(id) && sObjectMgr->GetQuestTemplate(id))
+            {
+                g_nextShell[kind] = (id - first + 1) % g_cfg.shellsPerType;
                 return id;
+            }
+        }
         return 0;
     }
 
@@ -525,9 +538,115 @@ namespace
         return int32(type == J_TALK ? m * 2 / 3 : type == J_BOUNTY ? m * 3 : m);
     }
 
-    // Writes the character's quest into his shell and tells his client. World thread.
-    void Apply(Player* p, JQuest const& j)
+    // ---- the map ----------------------------------------------------------------------------------------------
+
+    template <class S>
+    S const* NearestSpawn(std::vector<S> const& list, uint32 entry, uint16 map, float x, float y)
     {
+        S const* best = nullptr;
+        float bestD = 1e12f;
+        for (S const& s : list)
+            if (s.entry == entry && s.map == map)
+            {
+                float d = (s.x - x) * (s.x - x) + (s.y - y) * (s.y - y);
+                if (d < bestD) { bestD = d; best = &s; }
+            }
+        return best;
+    }
+
+    // One area on the map: the box round the spawns of `entry` that stand near the nearest one.
+    template <class S>
+    bool AreaOf(std::vector<S> const& list, uint32 entry, uint16 map, float x, float y, float spread, float pad,
+                int32 objective, uint32 flags, uint32 id, std::vector<QuestPOI>& out)
+    {
+        S const* n = NearestSpawn(list, entry, map, x, y);
+        if (!n)
+            return false;
+        float x0 = n->x, x1 = n->x, y0 = n->y, y1 = n->y;
+        for (S const& s : list)
+            if (s.entry == entry && s.map == map && std::fabs(s.x - n->x) < spread && std::fabs(s.y - n->y) < spread)
+            {
+                x0 = std::min(x0, s.x); x1 = std::max(x1, s.x);
+                y0 = std::min(y0, s.y); y1 = std::max(y1, s.y);
+            }
+        x0 -= pad; x1 += pad; y0 -= pad; y1 += pad;
+        uint32 zone = sMapMgr->GetZoneId(PHASEMASK_NORMAL, map, (x0 + x1) / 2, (y0 + y1) / 2, n->z);
+        auto wma = g_mapArea.find(zone);
+        if (wma == g_mapArea.end())
+            return false;   // a zone without a map of its own: nothing to draw on
+        QuestPOI poi(id, objective, map, wma->second, 0, 0, flags);
+        poi.points = { { int32(x0), int32(y0) }, { int32(x1), int32(y0) }, { int32(x1), int32(y1) }, { int32(x0), int32(y1) } };
+        out.push_back(poi);
+        return true;
+    }
+
+    void BuildPoi(Player* p, JQuest& j)
+    {
+        j.poi.clear();
+        uint16 map = p->GetMapId();
+        float x = p->GetPositionX(), y = p->GetPositionY();
+        if (j.type == J_TALK)
+        {
+            AreaOf(g_givers, j.ender, map, x, y, 1.0f, 15.0f, -1, 1, 0, j.poi);
+            return;
+        }
+        uint32 entry = j.target;
+        if (j.type == J_COLLECT)   // the creature that carries it, the nearest that does
+        {
+            entry = 0;
+            float bestD = 1e12f;
+            for (Prey const& s : g_prey)
+            {
+                if (s.map != map)
+                    continue;
+                CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s.entry);
+                auto it = t ? g_loot.find(t->lootid) : g_loot.end();
+                if (it == g_loot.end() || std::find(it->second.begin(), it->second.end(), j.target) == it->second.end())
+                    continue;
+                float d = (s.x - x) * (s.x - x) + (s.y - y) * (s.y - y);
+                if (d < bestD) { bestD = d; entry = s.entry; }
+            }
+        }
+        // objective 0 is the first creature slot, 4 the first item slot
+        AreaOf(g_prey, entry, map, x, y, 250.0f, 25.0f, j.type == J_COLLECT ? 4 : 0, 3, 0, j.poi);
+        AreaOf(g_givers, j.giver, map, x, y, 1.0f, 15.0f, -1, 1, 1, j.poi);
+    }
+
+    // Answers the client's map query for a journey quest; every other quest as the core would.
+    void SendPoi(Player* p, std::vector<uint32> const& ids)
+    {
+        auto jp = g_players.find(p->GetGUID().GetCounter());
+        WorldPacket data(SMSG_QUEST_POI_QUERY_RESPONSE, 4 + 8 * ids.size());
+        data << uint32(ids.size());
+        for (uint32 id : ids)
+        {
+            uint16 slot = p->FindQuestSlot(id);
+            std::vector<QuestPOI> const* list = nullptr;
+            if (slot < MAX_QUEST_LOG_SIZE && p->GetQuestSlotQuestId(slot) == id)
+            {
+                if (jp != g_players.end() && jp->second.q.shell == id)
+                    list = &jp->second.q.poi;
+                else if (!IsShell(id))
+                    list = sObjectMgr->GetQuestPOIVector(id);
+            }
+            data << uint32(id) << uint32(list ? list->size() : 0);
+            if (!list)
+                continue;
+            for (QuestPOI const& poi : *list)
+            {
+                data << uint32(poi.Id) << int32(poi.ObjectiveIndex) << uint32(poi.MapId) << uint32(poi.AreaId)
+                     << uint32(poi.FloorId) << uint32(poi.Unk3) << uint32(poi.Unk4) << uint32(poi.points.size());
+                for (QuestPOIPoint const& pt : poi.points)
+                    data << int32(pt.x) << int32(pt.y);
+            }
+        }
+        p->SendDirectMessage(&data);
+    }
+
+    // Writes the character's quest into his shell and tells his client. World thread.
+    void Apply(Player* p, JQuest& j)
+    {
+        BuildPoi(p, j);
         Quest const* q = sObjectMgr->GetQuestTemplate(j.shell);
         if (!q)
             return;
@@ -644,7 +763,7 @@ namespace
         jp.offerX = p->GetPositionX();
         jp.offerY = p->GetPositionY();
         jp.lastGiver = q.giver;
-        Apply(p, q);
+        Apply(p, jp.q);
         ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + jp.pGiverName + " has something to ask of you.");
     }
 
@@ -830,6 +949,18 @@ namespace
                 g_loot[f[0].Get<uint32>()].push_back(f[1].Get<uint32>());
             } while (r->NextRow());
         }
+        g_mapArea.clear();
+        if (QueryResult r = WorldDatabase.Query(
+                "SELECT qt.`QuestSortID`, qp.`WorldMapAreaId`, COUNT(*) AS n FROM `quest_poi` qp JOIN `quest_template` qt "
+                "ON qt.`ID` = qp.`QuestID` WHERE qt.`QuestSortID` > 0 AND qp.`WorldMapAreaId` > 0 "
+                "GROUP BY qt.`QuestSortID`, qp.`WorldMapAreaId` ORDER BY n DESC"))
+        {
+            do
+            {
+                Field* f = r->Fetch();
+                g_mapArea.emplace(f[0].Get<uint32>(), f[1].Get<uint32>());   // the most common first, emplace keeps it
+            } while (r->NextRow());
+        }
         g_shellOwner.clear();
         if (QueryResult r = CharacterDatabase.Query("SELECT `guid`, `shell` FROM `character_personal_journey` WHERE `state` = 3 AND `shell` <> 0"))
         {
@@ -901,6 +1032,44 @@ public:
 
 private:
     uint32 _timer = 0;
+};
+
+// The client asks where its quests are; journey quests have no rows in quest_poi, so the answer is ours.
+class PersonalJourneyServer : public ServerScript
+{
+public:
+    PersonalJourneyServer() : ServerScript("PersonalJourneyServer", { SERVERHOOK_CAN_PACKET_RECEIVE }) { }
+
+    bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
+    {
+        if (packet.GetOpcode() != CMSG_QUEST_POI_QUERY || !g_cfg.enabled)
+            return true;
+        Player* p = session ? session->GetPlayer() : nullptr;
+        if (!p || !p->IsInWorld())
+            return true;
+        auto jp = g_players.find(p->GetGUID().GetCounter());
+        if (jp == g_players.end() || !jp->second.q.shell)
+            return true;
+        WorldPacket copy(packet);
+        uint32 count = 0;
+        copy >> count;
+        if (count > p->GetClientQuestLogSlots() || copy.size() < 4 + 4 * size_t(count))
+            return true;
+        std::vector<uint32> ids;
+        bool mine = false;
+        for (uint32 i = 0; i < count; ++i)
+        {
+            uint32 id = copy.read<uint32>();
+            if (std::find(ids.begin(), ids.end(), id) != ids.end())
+                continue;
+            ids.push_back(id);
+            mine = mine || id == jp->second.q.shell;
+        }
+        if (!mine)
+            return true;
+        SendPoi(p, ids);
+        return false;
+    }
 };
 
 class PersonalJourneyPlayer : public PlayerScript
@@ -1106,5 +1275,6 @@ void AddSC_personal_journey()
 {
     new PersonalJourneyWorld();
     new PersonalJourneyPlayer();
+    new PersonalJourneyServer();
     new PersonalJourneyCommand();
 }
