@@ -53,11 +53,12 @@ using namespace Acore::ChatCommands;
 
 namespace
 {
-    enum JType : uint8 { J_TALK = 0, J_KILL = 1, J_COLLECT = 2, J_BOUNTY = 3, J_EXPLORE = 4, J_TYPES = 5 };
+    enum JType : uint8 { J_TALK = 0, J_KILL = 1, J_COLLECT = 2, J_BOUNTY = 3, J_EXPLORE = 4, J_DUNGEON = 5, J_PVP = 6, J_TYPES = 7 };
     // a bounty is a kill quest for one strong foe and borrows the kill shells
-    uint8 ShellKind(uint8 type) { return type == J_BOUNTY ? uint8(J_KILL) : type == J_EXPLORE ? uint8(3) : type; }
+    uint8 ShellKind(uint8 type) { return type == J_BOUNTY || type == J_DUNGEON || type == J_PVP ? uint8(J_KILL) : type == J_EXPLORE ? uint8(3) : type; }
     constexpr uint8 ShellKinds = 4;
-    constexpr uint32 ExploreCredit = 1;   // "Waypoint", a creature nobody meets: the explore shells' credit   // talk, kill (bounties too), collect, explore
+    constexpr uint32 ExploreCredit = 1;
+    constexpr uint32 PvpCredit = 12999;   // "World Invisible Trigger": a battleground kill of an enemy player   // "Waypoint", a creature nobody meets: the explore shells' credit   // talk, kill (bounties too), collect, explore
     enum JState : uint8 { S_NONE = 0, S_PENDING = 1, S_OFFERED = 2, S_ACTIVE = 3 };
 
     struct Config
@@ -73,6 +74,8 @@ namespace
         uint32 bountyMinLevel = 10;
         float exploreRadius = 1500.0f;
         float exploreReach = 35.0f;
+        uint32 dungeonMinLevel = 15;
+        bool pvp = true;
         uint32 arcChance = 30;          // percent: a new giver starts a story of several tasks
         uint32 heirloomEvery = 12;     // every so many finished tasks the chapter closes with an heirloom
         uint32 heirloomBountyPct = 3;
@@ -142,6 +145,8 @@ namespace
     std::unordered_map<uint32, ObjectGuid::LowType> g_shellOwner;     // world thread
     std::vector<Spot> g_givers;                                       // every quest giver spawn
     std::vector<Prey> g_prey;                                         // every spawn that may be hunted
+    struct Boss { uint16 map; uint32 entry; uint8 minLevel, maxLevel; };
+    std::vector<Boss> g_bosses;                                       // the bosses of the dungeons, with the finder's levels
     std::unordered_map<uint32, std::vector<uint32>> g_loot;           // loot id -> common plain items
     std::unordered_map<uint32, uint32> g_mapArea;                     // zone -> its WorldMapArea id
     uint32 g_nextShell[J_TYPES] = {};
@@ -246,10 +251,10 @@ namespace
     uint32 Weight(Role r, uint8 type)
     {
         static uint32 const w[4][J_TYPES] = {
-            { 3, 3, 4, 1, 3 },   // villager: talk, kill, collect, bounty, explore
-            { 2, 6, 1, 3, 3 },   // guard
-            { 2, 4, 3, 2, 2 },   // trainer
-            { 3, 2, 5, 0, 2 },   // merchant
+            { 3, 3, 4, 1, 3, 1, 0 },   // villager: talk, kill, collect, bounty, explore, dungeon, battleground
+            { 2, 6, 1, 3, 3, 2, 2 },   // guard
+            { 2, 4, 3, 2, 2, 2, 1 },   // trainer
+            { 3, 2, 5, 0, 2, 1, 0 },   // merchant
         };
         return w[r][type];
     }
@@ -455,6 +460,42 @@ namespace
         return out;
     }
 
+    // A dungeon of the hero's level (the dungeon finder takes him there) and one of its bosses.
+    std::vector<Choice> DungeonChoices(Player* p)
+    {
+        if (p->GetLevel() < g_cfg.dungeonMinLevel)
+            return {};
+        std::vector<Boss const*> fit;
+        for (Boss const& b : g_bosses)
+            if (p->GetLevel() + 1 >= b.minLevel && p->GetLevel() <= b.maxLevel + 2)
+                fit.push_back(&b);
+        std::shuffle(fit.begin(), fit.end(), g_rng);
+        std::vector<Choice> out;
+        for (Boss const* b : fit)
+        {
+            MapEntry const* m = sMapStore.LookupEntry(b->map);
+            CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(b->entry);
+            if (!m || !t)
+                continue;
+            out.push_back({ b->entry, 0, t->Name, std::string("the dungeon ") + m->name[0] });
+            if (out.size() >= 4)
+                break;
+        }
+        return out;
+    }
+
+    // A battleground: enemy players to beat. One choice; the giver tells where the fight is.
+    std::vector<Choice> PvpChoices(Player* p)
+    {
+        if (!g_cfg.pvp || p->GetLevel() < 10)
+            return {};
+        Choice c;
+        c.entry = PvpCredit;
+        c.name = p->GetTeamId() == TEAM_ALLIANCE ? "soldiers of the Horde" : "soldiers of the Alliance";
+        c.where = "a battleground (the battleground queue takes you there)";
+        return { c };
+    }
+
     // ---- the words -------------------------------------------------------------------------------------------
 
     // Reasoning models leave their thinking in the text: everything up to the last closing tag goes.
@@ -555,6 +596,9 @@ namespace
                                            " every one of them (write PICK: 1):\n"
                                          : "The task: drive off creatures that trouble the area. Choose which:\n"); break;
             case J_BOUNTY: s << "The task: bring down one strong, dangerous foe; the hero may want companions for it. Choose which:\n"; break;
+            case J_DUNGEON: s << "The task: go into a dungeon with companions and bring down its master. Choose which:\n"; break;
+            case J_PVP: s << "The task: join the fighting on a battleground and defeat enemy soldiers of the other faction"
+                             " there (real enemies, other adventurers).\n"; break;
             case J_EXPLORE: s << "The task: go and look at a place - scout it, find out what goes on there, see it with their own eyes -"
                                  " and come back to tell. Choose where:\n"; break;
             default: s << "The task: bring back things these creatures carry. Choose what:\n"; break;
@@ -563,6 +607,7 @@ namespace
         {
             s << (i + 1) << ". " << choices[i].name;
             if (type == J_TALK || type == J_KILL || type == J_BOUNTY) s << (type == J_TALK ? " in " : " near ") << choices[i].where;
+            if (type == J_DUNGEON || type == J_PVP) s << " in " << choices[i].where;
             if (type == J_COLLECT) s << " (carried by " << choices[i].where << ")";
             s << "\n";
         }
@@ -616,6 +661,20 @@ namespace
                                              " have my thanks.";
                 if (q.objective.empty()) q.objective = "Slay " + std::to_string(q.count) + " " + c.name + ".";
                 if (q.done.empty()) q.done = "Well done. The roads are a little safer now.";
+                break;
+            case J_DUNGEON:
+                if (q.title.empty()) q.title = "Into the Depths";
+                if (q.text.empty()) q.text = "Deep in " + c.where.substr(4) + " sits " + c.name + ", and from there trouble spreads"
+                                             " over all of us. Gather brave companions, go in, and end it.";
+                if (q.objective.empty()) q.objective = "Slay " + c.name + " in " + c.where.substr(4) + ".";
+                if (q.done.empty()) q.done = "You came back from there, and " + c.name + " did not. That will be sung about.";
+                break;
+            case J_PVP:
+                if (q.title.empty()) q.title = "The Fight Beyond";
+                if (q.text.empty()) q.text = "The war is not only fought out here. On the battlegrounds our people hold the line"
+                                             " against the " + c.name + ", and they need every blade. Go and stand with them.";
+                if (q.objective.empty()) q.objective = "Defeat " + std::to_string(q.count) + " " + c.name + " on a battleground.";
+                if (q.done.empty()) q.done = "Word of how you fought has reached us already. Well done.";
                 break;
             case J_EXPLORE:
                 if (q.title.empty()) q.title = "Eyes on " + c.name.substr(0, c.name.find(", "));
@@ -682,7 +741,7 @@ namespace
     int32 MoneyFor(Player* p, uint8 type)
     {
         uint32 m = p->GetLevel() * g_cfg.moneyPerLevel;
-        return int32(type == J_TALK || type == J_EXPLORE ? m * 2 / 3 : type == J_BOUNTY ? m * 3 : m);
+        return int32(type == J_TALK || type == J_EXPLORE ? m * 2 / 3 : type == J_BOUNTY || type == J_DUNGEON ? m * 3 : type == J_PVP ? m * 2 : m);
     }
 
     // ---- rewards ----------------------------------------------------------------------------------------------
@@ -721,7 +780,7 @@ namespace
     // Three things to choose from: gear for this hero's class and level, of a quality the task deserves.
     std::vector<uint32> PickRewards(Player* p, uint8 type, bool finale = false)
     {
-        static uint32 const odds[J_TYPES][4] = { { 55, 40, 5, 0 }, { 25, 55, 17, 3 }, { 25, 55, 17, 3 }, { 0, 40, 45, 15 }, { 45, 45, 10, 0 } };
+        static uint32 const odds[J_TYPES][4] = { { 55, 40, 5, 0 }, { 25, 55, 17, 3 }, { 25, 55, 17, 3 }, { 0, 40, 45, 15 }, { 45, 45, 10, 0 }, { 0, 35, 50, 15 }, { 10, 50, 35, 5 } };
         uint32 const* o = odds[finale ? J_BOUNTY : type < J_TYPES ? type : 0];   // a story's end pays like a bounty
         uint32 roll = Rand(1, 100), quality = ITEM_QUALITY_NORMAL;
         for (uint32 q = 0, acc = 0; q < 4; ++q)
@@ -835,6 +894,11 @@ namespace
         if (j.type == J_TALK)
         {
             AreaOf(g_givers, j.ender, map, x, y, 1.0f, 15.0f, -1, 1, 0, j.poi);
+            return;
+        }
+        if (j.type == J_DUNGEON || j.type == J_PVP)   // another map: only the turn-in is drawn
+        {
+            AreaOf(g_givers, j.giver, map, x, y, 1.0f, 15.0f, -1, 1, 1, j.poi);
             return;
         }
         if (j.type == J_EXPLORE)
@@ -960,8 +1024,10 @@ namespace
             m->RequiredNpcOrGoCount[i] = 0;
             m->ObjectiveText[i].clear();
         }
-        if (j.type == J_KILL || j.type == J_BOUNTY)
+        if (j.type == J_KILL || j.type == J_BOUNTY || j.type == J_DUNGEON || j.type == J_PVP)
         {
+            if (j.type == J_PVP)
+                m->ObjectiveText[0] = "Enemy players defeated on a battleground";
             m->RequiredNpcOrGo[0] = int32(j.target);
             m->RequiredNpcOrGoCount[0] = j.count;
             m->RequiredNpcOrGo[1] = int32(j.target2);
@@ -1241,7 +1307,7 @@ namespace
         {
             q.ender = jp.pGiver;
             q.target = c.entry;
-            q.count = q.type == J_BOUNTY ? 1 : q.type == J_KILL ? Rand(5, 9) : Rand(4, 7);
+            q.count = q.type == J_BOUNTY || q.type == J_DUNGEON ? 1 : q.type == J_PVP ? Rand(5, 10) : q.type == J_KILL ? Rand(5, 9) : Rand(4, 7);
         }
         if (q.title.size() > 60)
             q.title.resize(60);
@@ -1309,7 +1375,7 @@ namespace
         std::vector<Choice> prey = HuntChoices(p, false);
         std::vector<Choice> kinds[J_TYPES] = { VisitChoices(p, giver->GetEntry()), prey, GatherChoices(prey),
                                                p->GetLevel() >= g_cfg.bountyMinLevel ? HuntChoices(p, true) : std::vector<Choice>(),
-                                               ExploreChoices(p) };
+                                               ExploreChoices(p), DungeonChoices(p), PvpChoices(p) };
         // after a message, a different kind of work: the journey should not be a postal round
         if (jp.lastType == J_TALK && (!kinds[J_KILL].empty() || !kinds[J_COLLECT].empty()))
             kinds[J_TALK].clear();
@@ -1466,6 +1532,25 @@ namespace
             if (t && (t->npcflag & UNIT_NPC_FLAG_QUESTGIVER) && !(t->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER))
                 g_givers.push_back({ data.mapid, data.posX, data.posY, data.posZ, data.id });
         }
+        g_bosses.clear();
+        {
+            std::unordered_map<uint32, std::pair<uint8, uint8>> band;   // dungeon map -> the finder's levels (normal mode)
+            for (LFGDungeonEntry const* d : sLFGDungeonStore)
+                if (d && d->TypeID == 1 && d->Difficulty == 0 && d->MinLevel && d->MaxLevel <= 80)
+                {
+                    auto& b = band.try_emplace(d->MapID, uint8(d->MinLevel), uint8(d->MaxLevel)).first->second;
+                    b.first = std::min<uint8>(b.first, d->MinLevel);
+                    b.second = std::max<uint8>(b.second, d->MaxLevel);
+                }
+            std::set<std::pair<uint16, uint32>> seen;
+            for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
+            {
+                auto b = band.find(data.mapid);
+                CreatureTemplate const* t = b != band.end() ? sObjectMgr->GetCreatureTemplate(data.id) : nullptr;
+                if (t && (t->flags_extra & CREATURE_FLAG_EXTRA_DUNGEON_BOSS) && seen.insert({ data.mapid, data.id }).second)
+                    g_bosses.push_back({ data.mapid, data.id, b->second.first, b->second.second });
+            }
+        }
         g_prey.clear();
         for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
         {
@@ -1574,6 +1659,8 @@ namespace
         g_cfg.bountyMinLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.BountyMinLevel", 10);
         g_cfg.exploreRadius = sConfigMgr->GetOption<float>("PersonalJourney.ExploreDistance", 1500.0f);
         g_cfg.exploreReach = std::max(10.0f, sConfigMgr->GetOption<float>("PersonalJourney.ExploreReach", 35.0f));
+        g_cfg.dungeonMinLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.DungeonMinLevel", 15);
+        g_cfg.pvp = sConfigMgr->GetOption<bool>("PersonalJourney.Battlegrounds", true);
         g_cfg.arcChance = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.StoryChance", 30));
         g_cfg.heirloomEvery = sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomEvery", 12);
         g_cfg.heirloomBountyPct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomBountyChance", 3));
@@ -1750,6 +1837,14 @@ public:
         PlayerAccess::Marks(player);
     }
 
+    // a battleground kill of an enemy player counts for a battleground task (killer's own log only)
+    void OnPlayerPVPKill(Player* killer, Player* killed) override
+    {
+        if (g_cfg.enabled && killer && killed && killer != killed && killer->InBattleground() &&
+            killer->GetTeamId() != killed->GetTeamId())
+            killer->KilledMonsterCredit(PvpCredit);
+    }
+
     void OnPlayerCompleteQuest(Player* player, Quest const* quest) override
     {
         if (!IsShell(quest->GetQuestId()))
@@ -1782,7 +1877,7 @@ public:
         QuestXPEntry const* row = sQuestXPStore.LookupEntry(player->GetLevel());
         auto it = g_players.find(player->GetGUID().GetCounter());
         uint8 type = it != g_players.end() && it->second.q.shell == quest->GetQuestId() ? it->second.q.type : ShellType(quest->GetQuestId());
-        uint32 col = type == J_TALK || type == J_EXPLORE ? 4 : type == J_BOUNTY ? 6 : 5;
+        uint32 col = type == J_TALK || type == J_EXPLORE ? 4 : type == J_BOUNTY || type == J_DUNGEON || type == J_PVP ? 6 : 5;
         uint32 base = row ? row->Exp[col] : player->GetLevel() * 50;
         xp = base;
     }

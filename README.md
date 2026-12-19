@@ -13,6 +13,8 @@ the story so far. One task at a time; finish it and the next chapter follows, of
 - **Slay**: drive off creatures that live out in the land around the giver.
 - **Gather**: bring things those creatures carry.
 - **Explore**: go and look at a place in the land around (a farm, a mine, a camp, named as the game names it), then report back; the map marks the spot.
+- **Dungeon** (from level 15): go into a dungeon of your level - the dungeon finder takes you there - and slay one of its bosses.
+- **Battleground** (from level 10): defeat enemy players on a battleground.
 - **Bounty** (from level 10): bring down one strong, elite foe nearby; better paid, and best done with friends.
 
 Every journey task can be shared: a party member gets the same task and you do it together.

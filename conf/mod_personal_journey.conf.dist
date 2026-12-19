@@ -62,6 +62,16 @@ PersonalJourney.BountyMinLevel = 10
 PersonalJourney.ExploreDistance = 1500
 PersonalJourney.ExploreReach = 35
 
+#    PersonalJourney.DungeonMinLevel
+#    PersonalJourney.Battlegrounds
+#        Description: Dungeon tasks: from this level on, a quest giver may send the hero (with companions) into a
+#                     dungeon of his level, as the dungeon finder lists it, to slay one of its bosses. Battlegrounds:
+#                     from level 10, a task may ask for enemy players defeated on a battleground. 0 / 0: none.
+#        Default:     15, 1
+
+PersonalJourney.DungeonMinLevel = 15
+PersonalJourney.Battlegrounds = 1
+
 #    PersonalJourney.StoryChance
 #        Description: Percent chance that a task begins a story that goes on over many tasks - as many as the story
 #                     carries, one or a hundred: the language model says when it has come to its end. Its last chapter
