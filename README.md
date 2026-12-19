@@ -22,8 +22,8 @@ Money and experience are the server's. Without a language model, or when it is b
 
 ## The button
 
-The client add-on `PersonalJourney` (AFK Realm copies it into the client) puts a map button beside the minimap:
-click it to turn your journey on or off, shift-drag it to move it. It lights up while the journey is on, and it only
+The client add-on `PersonalJourney` (AFK Realm copies it into the client) puts a map button on the minimap ring:
+click it to turn your journey on or off, shift-drag it to slide it round the map. It lights up while the journey is on, and it only
 appears on a realm that runs this module.
 
 ## Commands

@@ -2,31 +2,30 @@
 local PREFIX = "PJ"
 local on = nil   -- unknown until the server says
 
-local b = CreateFrame("Button", "PersonalJourneyButton", UIParent)
-b:SetSize(36, 36)
+-- a round button on the minimap ring, like the game's own ring buttons (skins that restyle them find it there)
+local b = CreateFrame("Button", "PersonalJourneyMinimapButton", Minimap)
+b:SetSize(31, 31)
 b:SetFrameStrata("MEDIUM")
-b:SetMovable(true)
-b:SetClampedToScreen(true)
+b:SetFrameLevel(Minimap:GetFrameLevel() + 8)
 b:RegisterForDrag("LeftButton")
 b:RegisterForClicks("LeftButtonUp")
 
 local icon = b:CreateTexture(nil, "ARTWORK")
 icon:SetTexture("Interface\\Icons\\INV_Misc_Map_01")
-icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-icon:SetPoint("TOPLEFT", 3, -3)
-icon:SetPoint("BOTTOMRIGHT", -3, 3)
+icon:SetSize(20, 20)
+icon:SetPoint("TOPLEFT", 7, -6)
 
 local border = b:CreateTexture(nil, "OVERLAY")
-border:SetTexture("Interface\\Buttons\\UI-Quickslot2")
-border:SetPoint("TOPLEFT", -12, 12)
-border:SetPoint("BOTTOMRIGHT", 12, -12)
+border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+border:SetSize(53, 53)
+border:SetPoint("TOPLEFT")
 
 local glow = b:CreateTexture(nil, "OVERLAY")
 glow:SetTexture("Interface\\Buttons\\CheckButtonHilight")
 glow:SetBlendMode("ADD")
 glow:SetAllPoints(icon)
 
-b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight", "ADD")
 
 local function Show()
   icon:SetDesaturated(on ~= true)
@@ -34,11 +33,12 @@ local function Show()
   if on then glow:Show() else glow:Hide() end
 end
 
+-- the angle on the ring, in degrees (0 = right, counter-clockwise); 250 sits low left, clear of the zone bar
 local function Place()
+  local a = math.rad((PersonalJourneyDB and PersonalJourneyDB.angle) or 250)
+  local r = Minimap:GetWidth() / 2 + 8
   b:ClearAllPoints()
-  local p = PersonalJourneyDB and PersonalJourneyDB.pos
-  if p then b:SetPoint(p[1], UIParent, p[1], p[2], p[3])
-  else b:SetPoint("TOPRIGHT", Minimap, "BOTTOMLEFT", 6, -6) end
+  b:SetPoint("CENTER", Minimap, "CENTER", math.cos(a) * r, math.sin(a) * r)
 end
 
 local function Command(arg)
@@ -48,13 +48,17 @@ end
 b:SetScript("OnClick", function()
   Command(on and "off" or "on")
 end)
-b:SetScript("OnDragStart", function(self) if IsShiftKeyDown() then self:StartMoving() end end)
-b:SetScript("OnDragStop", function(self)
-  self:StopMovingOrSizing()
-  local point, _, _, x, y = self:GetPoint()
+-- shift-drag slides it round the ring
+local function Follow()
+  local mx, my = Minimap:GetCenter()
+  local cx, cy = GetCursorPosition()
+  local s = Minimap:GetEffectiveScale()
   PersonalJourneyDB = PersonalJourneyDB or {}
-  PersonalJourneyDB.pos = { point, x, y }
-end)
+  PersonalJourneyDB.angle = math.deg(math.atan2(cy / s - my, cx / s - mx)) % 360
+  Place()
+end
+b:SetScript("OnDragStart", function(self) if IsShiftKeyDown() then self:SetScript("OnUpdate", Follow) end end)
+b:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
 b:SetScript("OnEnter", function(self)
   GameTooltip:SetOwner(self, "ANCHOR_LEFT")
   GameTooltip:AddLine("Personal Journey")
@@ -62,7 +66,7 @@ b:SetScript("OnEnter", function(self)
   elseif on then GameTooltip:AddLine("On: people near you write tasks for you.", 0.4, 1, 0.4)
   else GameTooltip:AddLine("Off: the usual quests.", 1, 0.8, 0.4) end
   GameTooltip:AddLine("Click to turn it " .. (on and "off" or "on") .. ".", 1, 1, 1)
-  GameTooltip:AddLine("Shift-drag to move.", 0.7, 0.7, 0.7)
+  GameTooltip:AddLine("Shift-drag to slide it round the map.", 0.7, 0.7, 0.7)
   GameTooltip:Show()
 end)
 b:SetScript("OnLeave", function() GameTooltip:Hide() end)
