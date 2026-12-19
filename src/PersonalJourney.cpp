@@ -329,7 +329,9 @@ namespace
                 continue;
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s.entry);
             FactionTemplateEntry const* theirs = t ? sFactionTemplateStore.LookupEntry(t->faction) : nullptr;
-            if (!t || !theirs || !mine || !theirs->IsHostileTo(*mine))
+            // hostile, or neutral (the yellow boars and wolves of a starting zone) unless they are people of a town
+            if (!t || !theirs || !mine || theirs->IsFriendlyTo(*mine) ||
+                (!theirs->IsHostileTo(*mine) && t->type == CREATURE_TYPE_HUMANOID))
                 continue;
             bool fits = elite ? (int32(s.maxLevel) >= lvl - 3 && int32(s.minLevel) <= lvl + 1)
                               : (int32(s.maxLevel) >= lvl - 5 && int32(s.minLevel) <= lvl + 2);
@@ -350,9 +352,13 @@ namespace
                 continue;
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(n.s->entry);
             out.push_back({ n.s->entry, 0, t->Name, PlaceOf(n.s->map, n.s->x, n.s->y, n.s->z) });
-            if (out.size() >= (elite ? 3u : 6u))
+            if (out.size() >= (elite ? 3u : 12u))
                 break;
         }
+        // the nearest dozen kinds, six of them at random: not always the same troggs
+        std::shuffle(out.begin(), out.end(), g_rng);
+        if (out.size() > (elite ? 3u : 6u))
+            out.resize(elite ? 3u : 6u);
         return out;
     }
 
@@ -1220,6 +1226,15 @@ namespace
         }
         jp.declinedType = 255;
         jp.declinedTarget = 0;
+        // the kind just done steps back three times in four, where another kind is possible
+        if (jp.lastType < J_TYPES && !kinds[jp.lastType].empty() && Rand(1, 4) > 1)
+        {
+            bool other = false;
+            for (uint8 t = 0; t < J_TYPES; ++t)
+                other = other || (t != jp.lastType && !kinds[t].empty());
+            if (other)
+                kinds[jp.lastType].clear();
+        }
         uint32 total = 0;
         for (uint8 t = 0; t < J_TYPES; ++t)
             if (!kinds[t].empty())
