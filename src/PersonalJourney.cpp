@@ -115,7 +115,7 @@ namespace
         uint32 finished = 0;             // journey tasks done in all
         bool pHeirloom = false;          // the task being written closes a chapter with an heirloom
         bool pMixed = false;
-        uint32 arcGiver = 0, arcStep = 0, arcLen = 0;   // a story told over several tasks by one giver             // the hunt being written asks for two or three kinds at once
+        uint32 arcGiver = 0, arcStep = 0, arcLen = 0;   // a story over many tasks: who began it, chapters done, 0 none / 1 going on / 2 last chapter out             // the hunt being written asks for two or three kinds at once
         time_t nextTry = 0, offeredAt = 0;
         uint32 lastGiver = 0, genId = 0, offerMap = 0;
         uint8 lastType = 255;
@@ -572,11 +572,12 @@ namespace
                  " hero has done, will hand it over when the task is done. Let the text and the DONE line tell of it.\n";
         s << "Write only words the quest giver speaks: no actions or gestures (no *nods*, no 'he smiles'), and never say"
              " what the hero does, says or feels.\n";
-        if (jp.arcLen)
-            s << "This task is chapter " << (jp.arcStep + 1) << " of " << jp.arcLen << " of one story this giver tells the hero"
-              << (jp.arcStep == 0 ? ": begin it - a trouble that will take several tasks to set right."
-                                  : jp.arcStep + 1 == jp.arcLen ? ": the last chapter, which brings the story to its end."
-                                                                : ": carry it on from the chapters before.") << "\n";
+        if (jp.arcLen && jp.arcStep == 0)
+            s << "This task begins a story that will go on over many tasks: a trouble too big for one errand.\n";
+        else if (jp.arcLen)
+            s << "This task is chapter " << (jp.arcStep + 1) << " of the hero's ongoing story (the earlier quests above)"
+              << (giver->GetEntry() == jp.arcGiver ? ", told by the same giver" : ", now picked up by this giver, who has heard of it")
+              << ". Carry it on; end it only where it has truly come to its end.\n";
         s << "The TEXT tells a little story in three to five sentences: what happened, who is affected, why it matters to"
              " the giver. The DONE line answers what the hero did and closes that story in one or two sentences.\n";
         s << "Make it fit the giver's role and, if there is one, continue their story. Do not think out loud, do not explain."
@@ -593,6 +594,8 @@ namespace
           << "\n"
              "Now write the lines for this quest, the DONE line "
           << (type == J_TALK ? "spoken by the person who receives the message." : "spoken by the quest giver.") << "\n";
+        if (jp.arcLen)
+            s << "Then a seventh line: STORY: on (the story goes on after this task) or STORY: end (this task ends it).\n";
         return s.str();
     }
 
@@ -1192,6 +1195,16 @@ namespace
         if (pick < 1 || pick > jp.pChoices.size())
             pick = 1;
         Choice const& c = jp.pChoices[pick - 1];
+        bool storyEnds = false;
+        if (jp.arcLen == 1 && ok)
+        {
+            std::string low = Lower(text);
+            size_t at = low.rfind("story:");   // read raw: "on" and "end" are too short for Line()'s checks
+            storyEnds = (jp.arcStep > 0 && at != std::string::npos && low.substr(at + 6, 12).find("end") != std::string::npos) ||
+                        jp.arcStep >= 99;
+        }
+        if (storyEnds)
+            jp.arcLen = 2;   // the last chapter is out
         jp.recent.push_back(c.entry);
         if (jp.pMixed)
             for (size_t i = 1; i < jp.pChoices.size(); ++i)
@@ -1244,7 +1257,7 @@ namespace
             q.done = "All of them driven back? Then we can sleep a little easier tonight. Thank you.";
         }
         Fallback(q, q.type, jp.pGiverName, c);
-        q.rewards = PickRewards(p, q.type, jp.arcLen && jp.arcStep + 1 == jp.arcLen);
+        q.rewards = PickRewards(p, q.type, jp.arcLen == 2);
         if (jp.pHeirloom)
             if (uint32 h = PickHeirloom(p))
             {
@@ -1269,7 +1282,7 @@ namespace
                 giver = c;
             jp.forceGiver.Clear();
         }
-        if (!giver && jp.arcLen && jp.arcStep < jp.arcLen)   // a story goes on with the one who tells it
+        if (!giver && jp.arcLen)   // a story goes on with the one who began it, while they are near
         {
             std::list<Creature*> found;
             GiverCheck check{ p, g_cfg.offerRadius };
@@ -1278,19 +1291,14 @@ namespace
             for (Creature* c : found)
                 if (c->GetEntry() == jp.arcGiver)
                     giver = c;
-            if (!giver)
-                return void(jp.nextTry = now + g_cfg.scanSeconds);   // wait for the hero to come back to them
         }
         if (!giver)
-            giver = FindGiver(p, jp.lastGiver);
-        if (!jp.arcLen || jp.arcStep >= jp.arcLen || jp.arcGiver != giver->GetEntry())
+            giver = FindGiver(p, jp.lastGiver);   // far from them, whoever is near picks the story up
+        if (!jp.arcLen && Rand(1, 100) <= g_cfg.arcChance)
         {
-            jp.arcLen = jp.arcStep = 0;
-            if (Rand(1, 100) <= g_cfg.arcChance)
-            {
-                jp.arcGiver = giver->GetEntry();
-                jp.arcLen = Rand(3, 5);
-            }
+            jp.arcGiver = giver->GetEntry();
+            jp.arcLen = 1;
+            jp.arcStep = 0;
         }
         if (!giver)
         {
@@ -1754,8 +1762,10 @@ public:
         }
         JPlayer& jp = it->second;
         ++jp.finished;
-        if (jp.arcLen && ++jp.arcStep >= jp.arcLen)
+        if (jp.arcLen == 2)
             jp.arcLen = jp.arcStep = 0;   // the story is told
+        else if (jp.arcLen)
+            ++jp.arcStep;
         jp.story.push_back(jp.q.title + ": " + jp.q.objective);
         while (jp.story.size() > 6)
             jp.story.pop_front();

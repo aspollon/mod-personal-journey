@@ -63,8 +63,10 @@ PersonalJourney.ExploreDistance = 1500
 PersonalJourney.ExploreReach = 35
 
 #    PersonalJourney.StoryChance
-#        Description: Percent chance that a quest giver starts a story told over three to five tasks: each one carries
-#                     it on, the last brings it to an end and pays like a bounty.
+#        Description: Percent chance that a task begins a story that goes on over many tasks - as many as the story
+#                     carries, one or a hundred: the language model says when it has come to its end. Its last chapter
+#                     pays like a bounty. Near the one who began it, they tell it on; far from them, whoever is near
+#                     picks it up. A declined chapter is followed by another one of the same story.
 #        Default:     30
 
 PersonalJourney.StoryChance = 30
