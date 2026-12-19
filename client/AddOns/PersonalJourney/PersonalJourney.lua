@@ -71,6 +71,11 @@ b:SetScript("OnEnter", function(self)
 end)
 b:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
+-- Decline in the quest window turns a journey task down for good: the giver thinks of another kind of task
+if QuestFrameDeclineButton then
+  QuestFrameDeclineButton:HookScript("OnClick", function() if on then Command("decline") end end)
+end
+
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("CHAT_MSG_ADDON")

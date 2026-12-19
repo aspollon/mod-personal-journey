@@ -38,7 +38,7 @@ appears on a realm that runs this module.
 - `.journey new`: someone near you thinks of something else (not while you hold a task).
 - `.journey status`: where your journey stands.
 
-Abandoning a journey task turns it down; a new one comes after a minute.
+*Decline* in the quest window (with the add-on) turns an offered task down: a few seconds later the giver thinks of something else, of another kind and never the same target. `.journey decline` does the same without the add-on. Abandoning a task you took turns it down too; a new one comes after a minute.
 
 ## How it works
 

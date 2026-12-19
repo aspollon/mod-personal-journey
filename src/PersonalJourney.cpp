@@ -67,7 +67,7 @@ namespace
         float bountyRadius = 1500.0f;
         uint32 bountyMinLevel = 10;
         float talkMin = 120.0f;
-        float talkMax = 2500.0f;
+        float talkMax = 1200.0f;
         uint32 declineSeconds = 60;
         uint32 offerSeconds = 900;
         uint32 moneyPerLevel = 40;
@@ -102,6 +102,8 @@ namespace
         time_t nextTry = 0, offeredAt = 0;
         uint32 lastGiver = 0, genId = 0, offerMap = 0;
         uint8 lastType = 255;
+        uint8 declinedType = 255;     // turned down just now: something of another kind comes next
+        uint32 declinedTarget = 0;
         float offerX = 0, offerY = 0;
         // what the pending generation chose from
         uint32 pGiver = 0;
@@ -938,6 +940,18 @@ namespace
         // after a message, a different kind of work: the journey should not be a postal round
         if (jp.lastType == J_TALK && (!kinds[J_KILL].empty() || !kinds[J_COLLECT].empty()))
             kinds[J_TALK].clear();
+        for (auto& k : kinds)   // not the same person, creature or thing again
+            k.erase(std::remove_if(k.begin(), k.end(), [&](Choice const& c) { return c.entry == jp.declinedTarget; }), k.end());
+        if (jp.declinedType < J_TYPES)
+        {
+            bool other = false;
+            for (uint8 t = 0; t < J_TYPES; ++t)
+                other = other || (t != jp.declinedType && !kinds[t].empty());
+            if (other)
+                kinds[jp.declinedType].clear();
+        }
+        jp.declinedType = 255;
+        jp.declinedTarget = 0;
         uint32 total = 0;
         for (uint8 t = 0; t < J_TYPES; ++t)
             if (!kinds[t].empty())
@@ -1108,7 +1122,7 @@ namespace
         g_cfg.bountyRadius = sConfigMgr->GetOption<float>("PersonalJourney.BountyDistance", 1500.0f);
         g_cfg.bountyMinLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.BountyMinLevel", 10);
         g_cfg.talkMin = sConfigMgr->GetOption<float>("PersonalJourney.VisitMinDistance", 120.0f);
-        g_cfg.talkMax = sConfigMgr->GetOption<float>("PersonalJourney.VisitMaxDistance", 2500.0f);
+        g_cfg.talkMax = sConfigMgr->GetOption<float>("PersonalJourney.VisitFarthest", 1200.0f);
         g_cfg.declineSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.DeclineCooldown", 60);
         g_cfg.offerSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.OfferLifetime", 900);
         g_cfg.moneyPerLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.CopperPerLevel", 40);
@@ -1326,6 +1340,7 @@ public:
             { "new",    HandleNew,    SEC_PLAYER, Console::No },
             { "status", HandleStatus, SEC_PLAYER, Console::No },
             { "sync",   HandleSync,   SEC_PLAYER, Console::No },
+            { "decline", HandleDecline, SEC_PLAYER, Console::No },
         };
         static ChatCommandTable root = { { "journey", journey } };
         return root;
@@ -1386,6 +1401,22 @@ public:
         jp->nextTry = 0;
         PlayerAccess::Marks(handler->GetSession()->GetPlayer());
         handler->SendSysMessage("|cffe6c35c[Journey]|r Someone near you will think of something else.");
+        return true;
+    }
+
+    // Decline in the quest window (the add-on sends it): the offer goes, and the giver thinks of another kind of task.
+    static bool HandleDecline(ChatHandler* handler)
+    {
+        JPlayer* jp = Of(handler);
+        if (!jp || !jp->enabled || (jp->state != S_OFFERED && jp->state != S_PENDING))
+            return true;
+        Player* p = handler->GetSession()->GetPlayer();
+        jp->declinedType = jp->q.type;
+        jp->declinedTarget = jp->q.target;
+        Release(*jp, p->GetGUID().GetCounter());
+        jp->nextTry = GameTime::GetGameTime().count() + 3;
+        PlayerAccess::Marks(p);
+        handler->SendSysMessage("|cffe6c35c[Journey]|r Not that one, then. Give them a moment to think of something else.");
         return true;
     }
 

@@ -55,12 +55,13 @@ PersonalJourney.BountyDistance = 1500
 PersonalJourney.BountyMinLevel = 10
 
 #    PersonalJourney.VisitMinDistance
-#    PersonalJourney.VisitMaxDistance
-#        Description: How far away (yards) the person who receives a message may stand.
-#        Default:     120, 2500
+#    PersonalJourney.VisitFarthest
+#        Description: How far away (yards) the person who receives a message may stand: at least, and at most (1200 is
+#                     about the next village; the whole of a zone is 3000 and more).
+#        Default:     120, 1200
 
 PersonalJourney.VisitMinDistance = 120
-PersonalJourney.VisitMaxDistance = 2500
+PersonalJourney.VisitFarthest = 1200
 
 #    PersonalJourney.DeclineCooldown
 #        Description: Seconds before a new task comes after one is abandoned.
