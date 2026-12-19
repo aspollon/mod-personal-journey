@@ -51,9 +51,10 @@ using namespace Acore::ChatCommands;
 
 namespace
 {
-    enum JType : uint8 { J_TALK = 0, J_KILL = 1, J_COLLECT = 2, J_BOUNTY = 3, J_TYPES = 4 };
+    enum JType : uint8 { J_TALK = 0, J_KILL = 1, J_COLLECT = 2, J_BOUNTY = 3, J_EXPLORE = 4, J_TYPES = 5 };
     // a bounty is a kill quest for one strong foe and borrows the kill shells
-    uint8 ShellKind(uint8 type) { return type == J_BOUNTY ? uint8(J_KILL) : type; }
+    uint8 ShellKind(uint8 type) { return type == J_BOUNTY ? uint8(J_KILL) : type == J_EXPLORE ? uint8(3) : type; }
+    constexpr uint8 ShellKinds = 4;   // talk, kill (bounties too), collect, explore
     enum JState : uint8 { S_NONE = 0, S_PENDING = 1, S_OFFERED = 2, S_ACTIVE = 3 };
 
     struct Config
@@ -67,6 +68,8 @@ namespace
         float huntRadius = 900.0f;
         float bountyRadius = 1500.0f;
         uint32 bountyMinLevel = 10;
+        float exploreRadius = 1500.0f;
+        float exploreReach = 35.0f;
         uint32 heirloomEvery = 12;     // every so many finished tasks the chapter closes with an heirloom
         uint32 heirloomBountyPct = 3;
         float talkMin = 120.0f;
@@ -84,6 +87,7 @@ namespace
         uint32 source = 0;     // gathering: the creature that carries it
         std::string name;
         std::string where;     // visiting: the place the person stands
+        float x = 0, y = 0, z = 0; // exploring: the spot to reach
     };
 
     struct JQuest
@@ -91,6 +95,7 @@ namespace
         uint8 type = J_TALK;
         uint32 shell = 0;
         uint32 giver = 0, ender = 0, target = 0, count = 0, zone = 0;
+        float tx = 0, ty = 0, tz = 0;   // exploring: the spot to reach
         std::string title, text, objective, progress, done;
         std::vector<QuestPOI> poi;   // where the map shows it; worked out again on every Apply
         std::vector<uint32> rewards; // the three items to choose from
@@ -128,7 +133,8 @@ namespace
     std::unordered_map<uint32, std::vector<uint32>> g_loot;           // loot id -> common plain items
     std::unordered_map<uint32, uint32> g_mapArea;                     // zone -> its WorldMapArea id
     uint32 g_nextShell[J_TYPES] = {};
-    struct Lent { uint32 giver = 0, ender = 0; std::set<ObjectGuid::LowType> holders; std::vector<QuestPOI> poi; };
+    struct Lent { uint32 giver = 0, ender = 0; std::set<ObjectGuid::LowType> holders; std::vector<QuestPOI> poi;
+                  bool explore = false; uint16 map = 0; float x = 0, y = 0, z = 0; };
     std::unordered_map<uint32, Lent> g_lent;                          // shell -> who holds it, the owner's party included
     std::vector<uint32> g_gear;                                       // weapons and armour that drop somewhere
     std::vector<uint32> g_heirlooms;                                  // the game's heirlooms (account-bound, they grow)                                 // round robin: the client caches a quest's map areas
@@ -162,7 +168,7 @@ namespace
         static void Marks(Player* p) { static_cast<PlayerAccess*>(p)->SendQuestGiverStatusMultiple(); }
     };
 
-    bool IsShell(uint32 id) { return id >= g_cfg.shellFirst && id < g_cfg.shellFirst + g_cfg.shellsPerType * 3; }   // talk, kill, collect
+    bool IsShell(uint32 id) { return id >= g_cfg.shellFirst && id < g_cfg.shellFirst + g_cfg.shellsPerType * ShellKinds; }
     uint8 ShellType(uint32 id) { return uint8((id - g_cfg.shellFirst) / g_cfg.shellsPerType); }
 
     std::string Lower(std::string s)
@@ -228,10 +234,10 @@ namespace
     uint32 Weight(Role r, uint8 type)
     {
         static uint32 const w[4][J_TYPES] = {
-            { 3, 3, 4, 1 },   // villager: talk, kill, collect, bounty
-            { 2, 6, 1, 3 },   // guard
-            { 2, 4, 3, 2 },   // trainer
-            { 3, 2, 5, 0 },   // merchant
+            { 3, 3, 4, 1, 3 },   // villager: talk, kill, collect, bounty, explore
+            { 2, 6, 1, 3, 3 },   // guard
+            { 2, 4, 3, 2, 2 },   // trainer
+            { 3, 2, 5, 0, 2 },   // merchant
         };
         return w[r][type];
     }
@@ -360,6 +366,37 @@ namespace
         return out;
     }
 
+    // Places worth a look: other parts of the land around, named by the game's own area names, at a spawn there.
+    std::vector<Choice> ExploreChoices(Player* p)
+    {
+        uint32 here = p->GetAreaId();
+        std::vector<Spot> spots;
+        for (Prey const& s : g_prey)
+            if (s.map == p->GetMapId())
+            {
+                float d = p->GetDistance2d(s.x, s.y);
+                if (d >= 250.0f && d <= g_cfg.exploreRadius)
+                    spots.push_back({ s.map, s.x, s.y, s.z, s.entry });
+            }
+        std::shuffle(spots.begin(), spots.end(), g_rng);
+        std::vector<Choice> out;
+        std::set<uint32> seen{ here };
+        for (size_t i = 0; i < spots.size() && i < 80 && out.size() < 4; ++i)
+        {
+            Spot const& s = spots[i];
+            uint32 area = sMapMgr->GetAreaId(PHASEMASK_NORMAL, s.map, s.x, s.y, s.z);
+            if (!area || !seen.insert(area).second || AreaName(area).empty())
+                continue;
+            Choice c;
+            c.entry = area;
+            c.name = PlaceOf(s.map, s.x, s.y, s.z);
+            c.where = c.name;
+            c.x = s.x; c.y = s.y; c.z = s.z;
+            out.push_back(c);
+        }
+        return out;
+    }
+
     // ---- the words -------------------------------------------------------------------------------------------
 
     // Reasoning models leave their thinking in the text: everything up to the last closing tag goes.
@@ -446,6 +483,8 @@ namespace
             case J_TALK: s << "The task: carry a message or news to someone in another place. Choose who:\n"; break;
             case J_KILL: s << "The task: drive off creatures that trouble the area. Choose which:\n"; break;
             case J_BOUNTY: s << "The task: bring down one strong, dangerous foe; the hero may want companions for it. Choose which:\n"; break;
+            case J_EXPLORE: s << "The task: go and look at a place - scout it, find out what goes on there, see it with their own eyes -"
+                                 " and come back to tell. Choose where:\n"; break;
             default: s << "The task: bring back things these creatures carry. Choose what:\n"; break;
         }
         for (size_t i = 0; i < choices.size(); ++i)
@@ -493,6 +532,13 @@ namespace
                                              " have my thanks.";
                 if (q.objective.empty()) q.objective = "Slay " + std::to_string(q.count) + " " + c.name + ".";
                 if (q.done.empty()) q.done = "Well done. The roads are a little safer now.";
+                break;
+            case J_EXPLORE:
+                if (q.title.empty()) q.title = "Eyes on " + c.name.substr(0, c.name.find(", "));
+                if (q.text.empty()) q.text = "Strange talk comes from " + c.name + " these days. Go and see it for yourself, then"
+                                             " come back and tell me what you found.";
+                if (q.objective.empty()) q.objective = "Scout " + c.name + ", then report back.";
+                if (q.done.empty()) q.done = "So that is how things stand out there. Good to hear it from someone I trust.";
                 break;
             case J_BOUNTY:
                 if (q.title.empty()) q.title = "A Price on " + c.name;
@@ -552,7 +598,7 @@ namespace
     int32 MoneyFor(Player* p, uint8 type)
     {
         uint32 m = p->GetLevel() * g_cfg.moneyPerLevel;
-        return int32(type == J_TALK ? m * 2 / 3 : type == J_BOUNTY ? m * 3 : m);
+        return int32(type == J_TALK || type == J_EXPLORE ? m * 2 / 3 : type == J_BOUNTY ? m * 3 : m);
     }
 
     // ---- rewards ----------------------------------------------------------------------------------------------
@@ -591,7 +637,7 @@ namespace
     // Three things to choose from: gear for this hero's class and level, of a quality the task deserves.
     std::vector<uint32> PickRewards(Player* p, uint8 type)
     {
-        static uint32 const odds[4][4] = { { 55, 40, 5, 0 }, { 25, 55, 17, 3 }, { 25, 55, 17, 3 }, { 0, 40, 45, 15 } };
+        static uint32 const odds[J_TYPES][4] = { { 55, 40, 5, 0 }, { 25, 55, 17, 3 }, { 25, 55, 17, 3 }, { 0, 40, 45, 15 }, { 45, 45, 10, 0 } };
         uint32 const* o = odds[type < J_TYPES ? type : 0];
         uint32 roll = Rand(1, 100), quality = ITEM_QUALITY_NORMAL;
         for (uint32 q = 0, acc = 0; q < 4; ++q)
@@ -704,6 +750,21 @@ namespace
             AreaOf(g_givers, j.ender, map, x, y, 1.0f, 15.0f, -1, 1, 0, j.poi);
             return;
         }
+        if (j.type == J_EXPLORE)
+        {
+            uint32 zone = sMapMgr->GetZoneId(PHASEMASK_NORMAL, map, j.tx, j.ty, j.tz);
+            auto wma = g_mapArea.find(zone);
+            if (wma != g_mapArea.end())
+            {
+                QuestPOI poi(0, 0, map, wma->second, 0, 0, 3);
+                float r = g_cfg.exploreReach;
+                poi.points = { { int32(j.tx - r), int32(j.ty - r) }, { int32(j.tx + r), int32(j.ty - r) },
+                               { int32(j.tx + r), int32(j.ty + r) }, { int32(j.tx - r), int32(j.ty + r) } };
+                j.poi.push_back(poi);
+            }
+            AreaOf(g_givers, j.giver, map, x, y, 1.0f, 15.0f, -1, 1, 1, j.poi);
+            return;
+        }
         uint32 entry = j.target;
         if (j.type == J_COLLECT)   // the creature that carries it, the nearest that does
         {
@@ -786,6 +847,7 @@ namespace
         g_shellOwner[j.shell] = p->GetGUID().GetCounter();
         Lent& l = g_lent[j.shell];
         l.giver = j.giver; l.ender = j.ender; l.poi = j.poi;
+        l.explore = j.type == J_EXPLORE; l.map = uint16(p->GetMapId()); l.x = j.tx; l.y = j.ty; l.z = j.tz;
         l.holders.insert(p->GetGUID().GetCounter());
         Relate(j.giver, j.ender, j.shell, true);
         p->PlayerTalkClass->SendQuestQueryResponse(q);
@@ -835,11 +897,11 @@ namespace
             rewards += (rewards.empty() ? "" : ",") + std::to_string(r);
         uint8 state = jp.state == S_ACTIVE ? S_ACTIVE : S_NONE;
         CharacterDatabase.Execute("REPLACE INTO `character_personal_journey` (`guid`, `enabled`, `state`, `type`, `shell`, "
-                                  "`giver`, `ender`, `target`, `count`, `zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished`) "
-                                  "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', '{}', {})",
+                                  "`giver`, `ender`, `target`, `count`, `zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished`, `tx`, `ty`, `tz`) "
+                                  "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', '{}', {}, {}, {}, {})",
                                   guid, jp.enabled ? 1 : 0, state, q.type, state == S_ACTIVE ? q.shell : 0, q.giver, q.ender,
                                   q.target, q.count, q.zone, Esc(q.title), Esc(q.text), Esc(q.objective), Esc(q.progress),
-                                  Esc(q.done), Esc(story), rewards, jp.finished);
+                                  Esc(q.done), Esc(story), rewards, jp.finished, q.tx, q.ty, q.tz);
     }
 
     void Load(Player* p)
@@ -848,7 +910,7 @@ namespace
         JPlayer& jp = g_players[guid];
         jp = JPlayer();
         QueryResult r = CharacterDatabase.Query("SELECT `enabled`, `state`, `type`, `shell`, `giver`, `ender`, `target`, `count`, "
-                                                "`zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished` "
+                                                "`zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished`, `tx`, `ty`, `tz` "
                                                 "FROM `character_personal_journey` WHERE `guid` = {}", guid);
         if (!r)
             return;
@@ -873,6 +935,7 @@ namespace
             if (!l.empty())
                 jp.story.push_back(l);
         jp.finished = f[16].Get<uint32>();
+        q.tx = f[17].Get<float>(); q.ty = f[18].Get<float>(); q.tz = f[19].Get<float>();
         std::istringstream rw(f[15].Get<std::string>());
         for (std::string r; std::getline(rw, r, ',');)
             if (uint32 id = uint32(std::strtoul(r.c_str(), nullptr, 10)); id && sObjectMgr->GetItemTemplate(id))
@@ -944,6 +1007,12 @@ namespace
             q.ender = c.entry;
             q.target = c.entry;
         }
+        else if (q.type == J_EXPLORE)
+        {
+            q.ender = jp.pGiver;
+            q.target = c.entry;
+            q.tx = c.x; q.ty = c.y; q.tz = c.z;
+        }
         else
         {
             q.ender = jp.pGiver;
@@ -979,7 +1048,8 @@ namespace
         Role role = RoleOf(giver->GetCreatureTemplate());
         std::vector<Choice> prey = HuntChoices(p, false);
         std::vector<Choice> kinds[J_TYPES] = { VisitChoices(p, giver->GetEntry()), prey, GatherChoices(prey),
-                                               p->GetLevel() >= g_cfg.bountyMinLevel ? HuntChoices(p, true) : std::vector<Choice>() };
+                                               p->GetLevel() >= g_cfg.bountyMinLevel ? HuntChoices(p, true) : std::vector<Choice>(),
+                                               ExploreChoices(p) };
         // after a message, a different kind of work: the journey should not be a postal round
         if (jp.lastType == J_TALK && (!kinds[J_KILL].empty() || !kinds[J_COLLECT].empty()))
             kinds[J_TALK].clear();
@@ -1052,6 +1122,19 @@ namespace
             Finish(p, it->second, d.ok, d.text);
         }
 
+        // whoever holds an exploring task and stands at its spot has seen it (party members too)
+        for (auto const& [shell, l] : g_lent)
+        {
+            if (!l.explore)
+                continue;
+            for (ObjectGuid::LowType h : l.holders)
+            {
+                Player* p = ObjectAccessor::FindPlayerByLowGUID(h);
+                if (p && p->IsInWorld() && p->GetMapId() == l.map && p->GetQuestStatus(shell) == QUEST_STATUS_INCOMPLETE &&
+                    p->GetDistance2d(l.x, l.y) <= g_cfg.exploreReach && std::fabs(p->GetPositionZ() - l.z) < 60.0f)
+                    p->AreaExploredOrEventHappens(shell);
+            }
+        }
         time_t now = GameTime::GetGameTime().count();
         for (auto& [guid, jp] : g_players)
         {
@@ -1177,6 +1260,8 @@ namespace
         g_cfg.huntRadius = sConfigMgr->GetOption<float>("PersonalJourney.HuntDistance", 900.0f);
         g_cfg.bountyRadius = sConfigMgr->GetOption<float>("PersonalJourney.BountyDistance", 1500.0f);
         g_cfg.bountyMinLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.BountyMinLevel", 10);
+        g_cfg.exploreRadius = sConfigMgr->GetOption<float>("PersonalJourney.ExploreDistance", 1500.0f);
+        g_cfg.exploreReach = std::max(10.0f, sConfigMgr->GetOption<float>("PersonalJourney.ExploreReach", 35.0f));
         g_cfg.heirloomEvery = sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomEvery", 12);
         g_cfg.heirloomBountyPct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomBountyChance", 3));
         g_cfg.talkMin = sConfigMgr->GetOption<float>("PersonalJourney.VisitMinDistance", 120.0f);
@@ -1379,7 +1464,7 @@ public:
         QuestXPEntry const* row = sQuestXPStore.LookupEntry(player->GetLevel());
         auto it = g_players.find(player->GetGUID().GetCounter());
         uint8 type = it != g_players.end() && it->second.q.shell == quest->GetQuestId() ? it->second.q.type : ShellType(quest->GetQuestId());
-        uint32 col = type == J_TALK ? 4 : type == J_BOUNTY ? 6 : 5;
+        uint32 col = type == J_TALK || type == J_EXPLORE ? 4 : type == J_BOUNTY ? 6 : 5;
         uint32 base = row ? row->Exp[col] : player->GetLevel() * 50;
         xp = base;
     }

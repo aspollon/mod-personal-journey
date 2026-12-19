@@ -21,7 +21,7 @@ PersonalJourney.HideStandardQuests = 1
 
 #    PersonalJourney.ShellFirstId
 #    PersonalJourney.ShellsPerKind
-#        Description: The reserved quest ids. Each kind (carry word, slay - bounties included - , gather) has ShellsPerKind ids from
+#        Description: The reserved quest ids. Each kind (carry word, slay - bounties included - , gather, explore) has ShellsPerKind ids from
 #                     ShellFirstId on; one is lent to each character while he holds a task. Change only together
 #                     with the shells in data/sql/db-world.
 #        Default:     9900001, 300
@@ -53,6 +53,14 @@ PersonalJourney.BountyDistance = 1500
 #        Default:     10
 
 PersonalJourney.BountyMinLevel = 10
+
+#    PersonalJourney.ExploreDistance
+#    PersonalJourney.ExploreReach
+#        Description: How far away (yards) a place to scout may lie, and how close the hero must come to it.
+#        Default:     1500, 35
+
+PersonalJourney.ExploreDistance = 1500
+PersonalJourney.ExploreReach = 35
 
 #    PersonalJourney.HeirloomEvery
 #    PersonalJourney.HeirloomBountyChance
