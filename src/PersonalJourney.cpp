@@ -1135,6 +1135,30 @@ namespace
         }
         if (!whole)   // all from the plain wording, so the story hangs together
             q.title = q.text = q.objective = q.progress = q.done = "";
+        // the choice the words are about wins over the number: models miscount, and a story about troggs must not
+        // ask for guards
+        {
+            std::string body = Lower(q.title + " " + q.text + " " + q.objective);
+            uint32 named = 0, hits = 0;
+            for (uint32 i = 0; i < jp.pChoices.size(); ++i)
+            {
+                std::string n = Lower(jp.pChoices[i].name.substr(0, jp.pChoices[i].name.find(" <")));
+                n = n.substr(0, n.find(", "));
+                if (n.size() > 3 && (body.find(n) != std::string::npos || body.find(n.substr(0, n.size() - 1)) != std::string::npos))
+                {
+                    named = i + 1;
+                    ++hits;
+                }
+            }
+            if (hits == 1)
+                pick = named;
+            else if (hits > 1 && pick >= 1 && pick <= jp.pChoices.size())
+            {
+                std::string n = Lower(jp.pChoices[pick - 1].name);
+                if (body.find(n.substr(0, std::min<size_t>(n.size(), 6))) == std::string::npos)
+                    pick = named;   // the number points at one the words never mention
+            }
+        }
         if (pick < 1 || pick > jp.pChoices.size())
             pick = 1;
         Choice const& c = jp.pChoices[pick - 1];
