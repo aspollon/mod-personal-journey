@@ -145,6 +145,7 @@ namespace
     std::unordered_map<uint32, ObjectGuid::LowType> g_shellOwner;     // world thread
     std::vector<Spot> g_givers;                                       // every quest giver spawn
     std::vector<Prey> g_prey;                                         // every spawn that may be hunted
+    std::unordered_map<uint32, uint32> g_preyCount;                   // entry -> how many spawns it has
     struct Boss { uint16 map; uint32 entry; uint8 minLevel, maxLevel; };
     std::vector<Boss> g_bosses;                                       // the bosses of the dungeons, with the finder's levels
     std::unordered_map<uint32, std::vector<uint32>> g_loot;           // loot id -> common plain items
@@ -331,8 +332,8 @@ namespace
         std::vector<Near> near;
         for (Prey const& s : g_prey)
         {
-            if (s.map != p->GetMapId() || s.elite != elite)
-                continue;
+            if (s.map != p->GetMapId() || s.elite != elite || (!elite && g_preyCount[s.entry] < 3))
+                continue;   // a creature that lives once or twice (a named one) is no pack to thin
             float d = p->GetDistance2d(s.x, s.y);
             if (d > range || d < 25.0f)
                 continue;
@@ -1215,14 +1216,29 @@ namespace
         if (Lower(q.title + q.text).find("old mill") != std::string::npos)   // the prompt's example, copied
             q.title = q.text = q.objective = q.progress = q.done = "";
         bool whole = !q.title.empty() && q.text.size() >= 60 && !q.done.empty() && !q.objective.empty();
+        if (whole && jp.q.type != J_PVP)
+        {
+            // the story must be about the targets offered: a mixed hunt names all of them, any other task at least one
+            std::string body = Lower(q.title + " " + q.text + " " + q.objective);
+            uint32 named = 0;
+            for (Choice const& ch : jp.pChoices)
+            {
+                std::string n = Lower(ch.name.substr(0, ch.name.find(" <")));
+                n = n.substr(0, n.find(", "));
+                if (n.size() > 3 && body.find(n.substr(0, n.size() - 1)) != std::string::npos)
+                    ++named;
+            }
+            whole = jp.pMixed ? named == jp.pChoices.size() : named >= 1;
+        }
         if (!whole && !jp.pRetried && !jp.pPrompt.empty())
         {
             // one more try before the plain wording: a half-written quest reads worse than either
             jp.pRetried = true;
             uint32 gen = ++jp.genId;
             ObjectGuid::LowType guid = p->GetGUID().GetCounter();
-            std::string again = jp.pPrompt + "Your last answer could not be used. Write all six lines, each on its own line"
-                                             " and starting with its key, and nothing else.\n";
+            std::string again = jp.pPrompt + "Your last answer could not be used. Write all the lines, each on its own line"
+                                             " and starting with its key, and nothing else - and tell of the creatures,"
+                                             " people or places listed above by their names, no others.\n";
             if (CoaChatBridge::Generate(again, g_cfg.maxTokens, [guid, gen](bool ok2, std::string const& t2)
                 {
                     std::lock_guard<std::mutex> lock(g_doneLock);
@@ -1552,6 +1568,7 @@ namespace
             }
         }
         g_prey.clear();
+        g_preyCount.clear();
         for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
         {
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(data.id);
@@ -1563,6 +1580,7 @@ namespace
             MapEntry const* m = sMapStore.LookupEntry(data.mapid);
             if (!m || m->Instanceable())
                 continue;
+            ++g_preyCount[data.id];
             g_prey.push_back({ data.mapid, data.posX, data.posY, data.posZ, data.id, t->minlevel, t->maxlevel,
                                t->rank == CREATURE_ELITE_ELITE });
         }
