@@ -10,7 +10,8 @@ b:SetFrameLevel(Minimap:GetFrameLevel() + 8)
 b:RegisterForDrag("LeftButton")
 b:RegisterForClicks("LeftButtonUp")
 
-local icon = b:CreateTexture(nil, "ARTWORK")
+local icon = b:CreateTexture("$parentIcon", "ARTWORK")
+b.icon = icon   -- found by name, so UIs with round minimap buttons (Hearthbound) can ring it
 icon:SetTexture("Interface\\Icons\\INV_Misc_Map_01")
 icon:SetSize(20, 20)
 icon:SetPoint("TOPLEFT", 7, -6)
