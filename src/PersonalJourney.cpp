@@ -1251,15 +1251,26 @@ namespace
         {
             // the story must be about the targets offered: a mixed hunt names all of them, any other task at least one
             std::string body = Lower(q.title + " " + q.text + " " + q.objective);
+            // a target counts as named when one of its longer words is there ("the fanatics" for Radiant Fanatic)
             uint32 named = 0;
             for (Choice const& ch : jp.pChoices)
             {
                 std::string n = Lower(ch.name.substr(0, ch.name.find(" <")));
                 n = n.substr(0, n.find(", "));
-                if (n.size() > 3 && body.find(n.substr(0, n.size() - 1)) != std::string::npos)
-                    ++named;
+                std::istringstream words(n);
+                for (std::string w; words >> w;)
+                {
+                    while (!w.empty() && !std::isalpha(uint8(w.back())))
+                        w.pop_back();
+                    if (w.size() >= 5 && w != "young" && w != "small" && w != "large" && w != "elder" &&
+                        body.find(w.substr(0, w.size() - 1)) != std::string::npos)
+                    {
+                        ++named;
+                        break;
+                    }
+                }
             }
-            whole = jp.pMixed ? named == jp.pChoices.size() : named >= 1;
+            whole = jp.pMixed ? named >= std::min<size_t>(2, jp.pChoices.size()) : named >= 1;
         }
         if (!whole && !jp.pRetried && !jp.pPrompt.empty())
         {
