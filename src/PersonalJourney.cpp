@@ -1247,6 +1247,21 @@ namespace
             q.objective = Line(text, "OBJECTIVE");
             q.progress = Line(text, "PROGRESS");
             q.done = Line(text, "DONE");
+            if (q.text.empty())
+            {
+                // small local models drop the TEXT key and just tell the story: take the lines without a key
+                std::istringstream in(text);
+                std::string loose;
+                for (std::string line; std::getline(in, line);)
+                {
+                    std::string l = Lower(line);
+                    size_t colon = l.find(':');
+                    bool keyed = colon != std::string::npos && colon < 12 && l.find(' ') > colon;
+                    if (!keyed && line.find_first_not_of(" \r\t") != std::string::npos)
+                        loose += (loose.empty() ? "" : " ") + line;
+                }
+                q.text = Clean(loose);
+            }
         }
         if (Lower(q.title + q.text).find("old mill") != std::string::npos)   // the prompt's example, copied
             q.title = q.text = q.objective = q.progress = q.done = "";
@@ -1276,7 +1291,7 @@ namespace
         if (jp.q.type == J_TALK && !jp.pChoices.empty())
             for (Choice const& ch : jp.pChoices)
                 unlabel(q.done, ch.name.substr(0, ch.name.find(" <")));
-        bool whole = !q.title.empty() && q.text.size() >= 60 && !q.done.empty() && !q.objective.empty();
+        bool whole = q.text.size() >= 60 && !q.done.empty() && !q.objective.empty();
         if (whole)
         {
             // the giver speaks as himself: his own name in his lines means the model wrote them as someone else
