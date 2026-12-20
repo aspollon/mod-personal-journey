@@ -1947,14 +1947,40 @@ namespace
         }
         g_gear.clear();
         {
-            // Every item some loot table drops, read table by table: an IN (... UNION ...) subquery ran for hours.
-            std::unordered_set<uint32> drops;
-            for (char const* table : { "reference_loot_template", "creature_loot_template", "gameobject_loot_template",
-                                       "item_loot_template" })
-                if (QueryResult r = WorldDatabase.Query("SELECT DISTINCT `Item` FROM `{}`", table))
-                    do
-                        drops.insert(r->Fetch()[0].Get<uint32>());
-                    while (r->NextRow());
+            // What creatures drop, their reference tables followed: no chests or world-placed finds (Worldforged),
+            // no holiday bags (costumes, circlets). Read table by table: an IN (... UNION ...) subquery ran for hours.
+            std::unordered_set<uint32> drops, refs;
+            std::unordered_map<uint32, std::vector<std::pair<uint32, uint32>>> refRows;   // entry -> (item, reference)
+            if (QueryResult r = WorldDatabase.Query("SELECT `Entry`, `Item`, `Reference` FROM `reference_loot_template`"))
+                do
+                    refRows[r->Fetch()[0].Get<uint32>()].emplace_back(r->Fetch()[1].Get<uint32>(), r->Fetch()[2].Get<uint32>());
+                while (r->NextRow());
+            std::vector<uint32> open;
+            if (QueryResult r = WorldDatabase.Query("SELECT DISTINCT `Item`, `Reference` FROM `creature_loot_template`"))
+                do
+                {
+                    uint32 item = r->Fetch()[0].Get<uint32>(), ref = r->Fetch()[1].Get<uint32>();
+                    if (ref)
+                        open.push_back(ref);
+                    else
+                        drops.insert(item);
+                } while (r->NextRow());
+            while (!open.empty())
+            {
+                uint32 ref = open.back();
+                open.pop_back();
+                if (!refs.insert(ref).second)
+                    continue;
+                auto it = refRows.find(ref);
+                if (it != refRows.end())
+                    for (auto const& [item, sub] : it->second)
+                    {
+                        if (sub)
+                            open.push_back(sub);
+                        else
+                            drops.insert(item);
+                    }
+            }
             for (uint32 id : drops)
                 if (ItemTemplate const* t = sObjectMgr->GetItemTemplate(id))
                     if ((t->Class == ITEM_CLASS_WEAPON || t->Class == ITEM_CLASS_ARMOR) && t->Quality >= ITEM_QUALITY_NORMAL &&
