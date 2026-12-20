@@ -14,6 +14,7 @@
 #include "GameTime.h"
 #include "Item.h"
 #include "Log.h"
+#include "Mail.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -38,10 +39,11 @@ namespace
     struct JournalConfig
     {
         bool enabled = true;
-        uint32 item = 9901001;
+        uint32 item = 9901001;        // the diary
+        uint32 novelItem = 9901002;
         uint32 maxTokens = 2500;
         uint32 maxEvents = 40;        // what one entry is written from, the newest
-        uint32 bookChars = 7500;      // what the book shows, the newest entries that fit (all stay in the database)
+        uint32 bookChars = 7500;      // what one volume holds (an item text carries about 8000)
     } g_jc;
 
     struct JournalDone { ObjectGuid::LowType guid; bool ok; std::string text; uint8 style; uint32 upTo; };
@@ -98,77 +100,305 @@ namespace
         return out;
     }
 
-    // Read from the first page on: the oldest entry that still fits first, the newest on the last page.
-    std::string BookText(Player* p)
+    // ---- the books ---------------------------------------------------------------------------------------------
+    // Two kinds of book, diary and novel, each in volumes. A volume holds what one item text can carry; an entry
+    // that does not fit any more opens the next volume whole. Closed volumes keep their text; the open one grows.
+
+    struct Book { uint8 style; uint32 volume; std::string title; uint32 item; uint32 first; uint32 last; };
+
+    uint32 ItemOf(uint8 style) { return style == 1 ? g_jc.novelItem : g_jc.item; }
+    char const* StyleWord(uint8 style) { return style == 1 ? "Novel" : "Diary"; }
+
+    std::vector<Book> Books(ObjectGuid::LowType guid)
     {
-        std::string head = "The Journal of " + std::string(p->GetName()) + "\n\n";
-        QueryResult r = CharacterDatabase.Query("SELECT `n`, `at`, `title`, `text` FROM `character_journal` WHERE `guid` = {} "
-                                                "ORDER BY `n` DESC", p->GetGUID().GetCounter());
-        if (!r)
-            return head + "The pages are still empty. Whatever happens on the road ahead can be written down here.";
-        std::vector<std::string> entries;   // newest first, as many as the book holds
-        size_t size = head.size();
-        bool more = false;
-        do
-        {
-            Field* f = r->Fetch();
-            time_t at = time_t(f[1].Get<uint32>());
-            char day[32] = {};
-            std::tm tm{};
-#ifdef _WIN32
-            localtime_s(&tm, &at);
-#else
-            localtime_r(&at, &tm);
-#endif
-            std::strftime(day, sizeof(day), "%d %B %Y", &tm);
-            std::string entry = "~ " + std::to_string(f[0].Get<uint32>()) + " - " + day + " ~\n" + f[2].Get<std::string>() + "\n\n" +
-                                Paragraphs(f[3].Get<std::string>()) + "\n\n";
-            if (size + entry.size() > g_jc.bookChars - 60)
+        std::vector<Book> out;
+        if (QueryResult r = CharacterDatabase.Query("SELECT `style`, `volume`, `title`, `item`, `first_n`, `last_n` FROM "
+                                                    "`character_journal_book` WHERE `guid` = {} ORDER BY `style`, `volume`", guid))
+            do
             {
-                more = true;
-                break;
-            }
-            size += entry.size();
-            entries.push_back(std::move(entry));
-        } while (r->NextRow());
-        std::string out = head;
-        if (more)
-            out += "(The earlier pages are bound away; the road goes on from here.)\n\n";
-        for (auto it = entries.rbegin(); it != entries.rend(); ++it)
-            out += *it;
+                Field* f = r->Fetch();
+                out.push_back({ f[0].Get<uint8>(), f[1].Get<uint32>(), f[2].Get<std::string>(), f[3].Get<uint32>(),
+                                f[4].Get<uint32>(), f[5].Get<uint32>() });
+            } while (r->NextRow());
         return out;
     }
 
-    // Every character carries the book; its text is brought up to date (the client asks for it when it is opened).
-    void Refresh(Player* p, bool renew = false)
+    void SaveBook(ObjectGuid::LowType guid, Book const& b)
     {
-        if (!g_jc.enabled || !sObjectMgr->GetItemTemplate(g_jc.item))
-            return;
-        Item* book = p->GetItemByEntry(g_jc.item);
-        std::string text = BookText(p);
-        if (book && !renew && book->GetText() != text)
-            renew = true;   // changed while away (an update that reorders the pages): the client still holds the old text
-        if (book && renew)
+        CharacterDatabase.DirectExecute("REPLACE INTO `character_journal_book` (`guid`, `style`, `volume`, `title`, `item`, `first_n`, "
+                                        "`last_n`) VALUES ({}, {}, {}, '{}', {}, {}, {})", guid, b.style, b.volume, JEsc(b.title),
+                                        b.item, b.first, b.last);
+    }
+
+    std::string EntryText(uint32 n, uint32 at32, std::string const& title, std::string const& text)
+    {
+        time_t at = time_t(at32);
+        char day[32] = {};
+        std::tm tm{};
+#ifdef _WIN32
+        localtime_s(&tm, &at);
+#else
+        localtime_r(&at, &tm);
+#endif
+        std::strftime(day, sizeof(day), "%d %B %Y", &tm);
+        return "~ " + std::to_string(n) + " - " + day + " ~\n" + title + "\n\n" + Paragraphs(text) + "\n\n";
+    }
+
+    // the entries of one style from `first` on (up to `last`, 0 = no end), oldest first: n and its page text
+    std::vector<std::pair<uint32, std::string>> Entries(ObjectGuid::LowType guid, uint8 style, uint32 first, uint32 last)
+    {
+        std::vector<std::pair<uint32, std::string>> out;
+        if (QueryResult r = CharacterDatabase.Query("SELECT `n`, `at`, `title`, `text` FROM `character_journal` WHERE `guid` = {} AND "
+                                                    "`style` = {} AND `n` >= {} AND `n` <= {} ORDER BY `n`", guid, style, first,
+                                                    last ? last : 0xFFFFFFFFu))
+            do
+            {
+                Field* f = r->Fetch();
+                out.emplace_back(f[0].Get<uint32>(), EntryText(f[0].Get<uint32>(), f[1].Get<uint32>(), f[2].Get<std::string>(),
+                                                               f[3].Get<std::string>()));
+            } while (r->NextRow());
+        return out;
+    }
+
+    std::string FirstTitle(ObjectGuid::LowType guid, Book const& b)
+    {
+        if (QueryResult r = CharacterDatabase.Query("SELECT `title` FROM `character_journal` WHERE `guid` = {} AND `style` = {} AND "
+                                                    "`n` >= {} ORDER BY `n` LIMIT 1", guid, b.style, b.first))
+            return r->Fetch()[0].Get<std::string>();
+        return "";
+    }
+
+    std::string Head(Player* p, Book const& b)
+    {
+        std::string title = !b.title.empty() ? b.title : FirstTitle(p->GetGUID().GetCounter(), b);
+        if (title.empty())
+            title = b.style == 1 ? "A Tale Yet Untold" : "Pages Yet Unwritten";
+        // the second line is read by the add-on (which book is open)
+        return title + "\nThe " + StyleWord(b.style) + " of " + p->GetName() + ", Volume " + std::to_string(b.volume) + "\n\n";
+    }
+
+    std::string BookText(Player* p, Book const& b)
+    {
+        std::string out = Head(p, b);
+        auto entries = Entries(p->GetGUID().GetCounter(), b.style, b.first, b.last);
+        if (entries.empty())
+            return out + (b.style == 1 ? "No chapter is written yet." : "The pages are still empty. Whatever happens on the road ahead can be written down here.");
+        for (auto const& e : entries)
+            out += e.second;
+        return out;
+    }
+
+    // client bag and slot of an item (0-4 bags, -1 the bank, 5-11 bank bags), for the add-on's tooltips
+    bool ClientPos(Item* it, int& bag, int& slot)
+    {
+        uint8 b = it->GetBagSlot(), s = it->GetSlot();
+        if (b == INVENTORY_SLOT_BAG_0 && s >= INVENTORY_SLOT_ITEM_START && s < INVENTORY_SLOT_ITEM_END) { bag = 0; slot = s - INVENTORY_SLOT_ITEM_START + 1; }
+        else if (b == INVENTORY_SLOT_BAG_0 && s >= BANK_SLOT_ITEM_START && s < BANK_SLOT_ITEM_END) { bag = -1; slot = s - BANK_SLOT_ITEM_START + 1; }
+        else if (b >= INVENTORY_SLOT_BAG_START && b < INVENTORY_SLOT_BAG_END) { bag = b - INVENTORY_SLOT_BAG_START + 1; slot = s + 1; }
+        else if (b >= BANK_SLOT_BAG_START && b < BANK_SLOT_BAG_END) { bag = b - BANK_SLOT_BAG_START + 5; slot = s + 1; }
+        else return false;
+        return true;
+    }
+
+    Item* Held(Player* p, Book const& b)
+    {
+        if (!b.item)
+            return nullptr;
+        Item* it = p->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(b.item));
+        return it && it->GetEntry() == ItemOf(b.style) ? it : nullptr;
+    }
+
+    void SendBooks(Player* p)
+    {
+        JWhisper(p, "PJ\tJOURNAL\tBOOKS");
+        for (Book const& b : Books(p->GetGUID().GetCounter()))
         {
-            // the client keeps a book's text once read: a new page needs a new book, in the old one's place
-            uint8 bag = book->GetBagSlot(), slot = book->GetSlot();
+            int bag = 0, slot = 0;
+            Item* it = Held(p, b);
+            if (!it || !ClientPos(it, bag, slot))
+                continue;
+            std::string title = Head(p, b);
+            title = title.substr(0, title.find('\n')).substr(0, 80);
+            JWhisper(p, "PJ\tJOURNAL\tBOOK\t" + std::to_string(bag) + "\t" + std::to_string(slot) + "\t" + std::to_string(b.style) +
+                        "\t" + std::to_string(b.volume) + "\t" + title);
+        }
+    }
+
+    // A new book in the bags, or by mail when they are full. Its text goes with it.
+    uint32 Give(Player* p, uint32 entry, std::string const& text)
+    {
+        ItemPosCountVec dest;
+        if (p->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, entry, 1) == EQUIP_ERR_OK)
+            if (Item* it = p->StoreNewItem(dest, entry, true))
+            {
+                it->SetFlag(ITEM_FIELD_FLAGS, ITEM_FLAG_MAIL_TEXT_MASK);   // read like a letter: its own text
+                it->SetText(text);
+                it->SetState(ITEM_CHANGED, p);
+                return it->GetGUID().GetCounter();
+            }
+        Item* it = Item::CreateItem(entry, 1, p);
+        if (!it)
+            return 0;
+        it->SetFlag(ITEM_FIELD_FLAGS, ITEM_FLAG_MAIL_TEXT_MASK);
+        it->SetText(text);
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        it->SaveToDB(trans);
+        MailDraft("Your journal", "Your bags were full, so the book was sent here.").AddItem(it)
+            .SendMailTo(trans, MailReceiver(p, p->GetGUID().GetCounter()), MailSender(p));
+        CharacterDatabase.CommitTransaction(trans);
+        ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journal]|r Your bags are full: the book waits in your mailbox.");
+        return it->GetGUID().GetCounter();
+    }
+
+    // Brings one volume's book up to date. The client keeps a book's text once read, so a changed text in the bags
+    // means a new book in the old one's place. A book in the bank only gets its text (rare: a closed volume's title).
+    void Refresh(Player* p, Book& b, bool give)
+    {
+        std::string text = BookText(p, b);
+        Item* it = Held(p, b);
+        if (!it)
+        {
+            if (give)
+            {
+                b.item = Give(p, ItemOf(b.style), text);
+                SaveBook(p->GetGUID().GetCounter(), b);
+            }
+            return;
+        }
+        if (it->GetText() == text)
+            return;
+        if (Player::IsInventoryPos(it->GetBagSlot(), it->GetSlot()))
+        {
+            uint8 bag = it->GetBagSlot(), slot = it->GetSlot();
             p->DestroyItem(bag, slot, true);
             ItemPosCountVec dest;
-            if (p->CanStoreNewItem(bag, slot, dest, g_jc.item, 1) == EQUIP_ERR_OK)
-                p->StoreNewItem(dest, g_jc.item, true);
-            book = p->GetItemByEntry(g_jc.item);
+            Item* fresh = nullptr;
+            if (p->CanStoreNewItem(bag, slot, dest, ItemOf(b.style), 1) == EQUIP_ERR_OK)
+                fresh = p->StoreNewItem(dest, ItemOf(b.style), true);
+            if (fresh)
+            {
+                fresh->SetFlag(ITEM_FIELD_FLAGS, ITEM_FLAG_MAIL_TEXT_MASK);
+                fresh->SetText(text);
+                fresh->SetState(ITEM_CHANGED, p);
+                b.item = fresh->GetGUID().GetCounter();
+            }
+            else
+                b.item = Give(p, ItemOf(b.style), text);
+            SaveBook(p->GetGUID().GetCounter(), b);
+            return;
         }
-        if (!book)
+        it->SetText(text);
+        it->SetState(ITEM_CHANGED, p);
+    }
+
+    // The volumes a style's entries fill, from the first on: each entry whole in the volume it starts.
+    std::vector<Book> Pack(Player* p, uint8 style, uint32 startVolume, uint32 from)
+    {
+        std::vector<Book> out;
+        Book cur{ style, startVolume, "", 0, from, 0 };
+        size_t size = 0;
+        for (auto const& [n, text] : Entries(p->GetGUID().GetCounter(), style, from, 0))
         {
-            if (!p->AddItem(g_jc.item, 1))
-                return;
-            book = p->GetItemByEntry(g_jc.item);
-            if (!book)
-                return;
+            if (size && size + text.size() > g_jc.bookChars - 200)
+            {
+                out.push_back(cur);
+                cur = Book{ style, cur.volume + 1, "", 0, n, 0 };
+                size = 0;
+            }
+            if (!size)
+                cur.first = n;
+            size += text.size();
+            cur.last = n;
         }
-        book->SetFlag(ITEM_FIELD_FLAGS, ITEM_FLAG_MAIL_TEXT_MASK);   // read like a letter: its own text
-        book->SetText(text);
-        book->SetState(ITEM_CHANGED, p);
+        cur.last = 0;   // the last volume stays open
+        out.push_back(cur);
+        return out;
+    }
+
+    // First login with volumes: the one old book is split into diary and novel volumes, all of them handed out.
+    void Bind(Player* p)
+    {
+        ObjectGuid::LowType guid = p->GetGUID().GetCounter();
+        for (uint8 style = 0; style < 2; ++style)
+        {
+            bool any = CharacterDatabase.Query("SELECT 1 FROM `character_journal` WHERE `guid` = {} AND `style` = {} LIMIT 1", guid, style) != nullptr;
+            if (style == 1 && !any)
+                continue;   // the novel begins with its first chapter
+            for (Book& b : Pack(p, style, 1, 0))
+            {
+                SaveBook(guid, b);
+                Refresh(p, b, true);
+            }
+        }
+    }
+
+    void Carry(Player* p)
+    {
+        if (!g_jc.enabled || !sObjectMgr->GetItemTemplate(g_jc.item) || !sObjectMgr->GetItemTemplate(g_jc.novelItem))
+            return;
+        ObjectGuid::LowType guid = p->GetGUID().GetCounter();
+        std::vector<Book> books = Books(guid);
+        if (books.empty())
+        {
+            // the single book of before (or none yet) goes; its entries come back as volumes
+            p->DestroyItemCount(g_jc.item, 100, true, false);
+            Bind(p);
+        }
+        else
+        {
+            bool diary = false;
+            uint32 next = 1;
+            for (Book& b : books)
+            {
+                Refresh(p, b, b.last == 0);   // the open volumes are always carried; a closed one thrown away stays away
+                if (b.style == 0)
+                {
+                    diary = diary || b.last == 0;
+                    next = std::max(next, b.volume + 1);
+                }
+            }
+            if (!diary)
+            {
+                uint32 from = 1;
+                if (QueryResult r = CharacterDatabase.Query("SELECT MAX(`n`) FROM `character_journal` WHERE `guid` = {}", guid))
+                    from = r->Fetch()[0].Get<uint32>() + 1;
+                Book fresh{ 0, next, "", 0, from, 0 };
+                SaveBook(guid, fresh);
+                Refresh(p, fresh, true);
+            }
+        }
+        SendBooks(p);
+    }
+
+    // a new entry: into its style's open volume, or whole into the next one when it does not fit any more
+    void Place(Player* p, uint8 style, uint32 n)
+    {
+        ObjectGuid::LowType guid = p->GetGUID().GetCounter();
+        Book open{ style, 0, "", 0, 0, 0 };
+        for (Book const& b : Books(guid))
+            if (b.style == style && b.last == 0)
+                open = b;
+        if (!open.volume)
+        {
+            open = Book{ style, 1, "", 0, n, 0 };
+            SaveBook(guid, open);
+        }
+        else if (BookText(p, open).size() > g_jc.bookChars && n > open.first)
+        {
+            uint32 prev = open.first;
+            if (QueryResult r = CharacterDatabase.Query("SELECT MAX(`n`) FROM `character_journal` WHERE `guid` = {} AND `style` = {} AND `n` < {}",
+                                                        guid, style, n))
+                prev = r->Fetch()[0].Get<uint32>();
+            open.last = prev;
+            SaveBook(guid, open);
+            Refresh(p, open, false);
+            open = Book{ style, open.volume + 1, "", 0, n, 0 };
+            SaveBook(guid, open);
+            ChatHandler(p->GetSession()).SendSysMessage(("|cffe6c35c[Journal]|r Your " + std::string(StyleWord(style)) +
+                " is full: a new volume, Volume " + std::to_string(open.volume) + ", begins with this page.").c_str());
+        }
+        Refresh(p, open, true);
+        SendBooks(p);
     }
 
     // ---- writing an entry ------------------------------------------------------------------------------------
@@ -220,7 +450,7 @@ namespace
         if (g_jWriting.count(guid))
             return false;
         uint32 since = 0;
-        if (QueryResult r = CharacterDatabase.Query("SELECT MAX(`up_to`) FROM `character_journal` WHERE `guid` = {}", guid))
+        if (QueryResult r = CharacterDatabase.Query("SELECT MAX(`up_to`) FROM `character_journal` WHERE `guid` = {} AND `style` = {}", guid, style))
             since = r->Fetch()[0].Get<uint32>();
         std::vector<std::pair<uint32, std::string>> events;
         if (QueryResult r = CharacterDatabase.Query("SELECT `id`, `what` FROM `character_journal_event` WHERE `guid` = {} AND `id` > {} "
@@ -228,7 +458,7 @@ namespace
             do
                 events.emplace_back(r->Fetch()[0].Get<uint32>(), r->Fetch()[1].Get<std::string>());
             while (r->NextRow());
-        bool first = !CharacterDatabase.Query("SELECT 1 FROM `character_journal` WHERE `guid` = {} LIMIT 1", guid);
+        bool first = !CharacterDatabase.Query("SELECT 1 FROM `character_journal` WHERE `guid` = {} AND `style` = {} LIMIT 1", guid, style);
         if (events.empty() && first)
         {
             // the first page of a journey begun before the journal existed: its story so far
@@ -248,7 +478,7 @@ namespace
         }
         std::reverse(events.begin(), events.end());
         std::string last;
-        if (QueryResult r = CharacterDatabase.Query("SELECT `text` FROM `character_journal` WHERE `guid` = {} ORDER BY `n` DESC LIMIT 1", guid))
+        if (QueryResult r = CharacterDatabase.Query("SELECT `text` FROM `character_journal` WHERE `guid` = {} AND `style` = {} ORDER BY `n` DESC LIMIT 1", guid, style))
         {
             last = r->Fetch()[0].Get<std::string>();
             if (last.size() > 400)
@@ -329,8 +559,9 @@ namespace
                                         d.style, JEsc(title.substr(0, 120)), JEsc(text), d.upTo);
         if (!p)
             return;
-        Refresh(p, true);
-        ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journal]|r A new page: \"" + title + "\". Open your journal to read it.");
+        Place(p, d.style, n);
+        ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journal]|r A new page: \"" + title + "\". Open your " +
+                                                    (d.style == 1 ? "novel" : "diary") + " to read it.");
         JWhisper(p, "PJ\tJOURNAL\tDONE\t" + title);
     }
 }
@@ -339,18 +570,55 @@ class PersonalJournalPlayer : public PlayerScript
 {
 public:
     PersonalJournalPlayer() : PlayerScript("PersonalJournalPlayer", { PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_PLAYER_COMPLETE_QUEST,
-        PLAYERHOOK_ON_LEVEL_CHANGED, PLAYERHOOK_ON_UPDATE_ZONE, PLAYERHOOK_ON_DELETE }) { }
+        PLAYERHOOK_ON_LEVEL_CHANGED, PLAYERHOOK_ON_UPDATE_ZONE, PLAYERHOOK_ON_DELETE, PLAYERHOOK_ON_AFTER_DESTROY_ITEM }) { }
 
     void OnPlayerDelete(ObjectGuid guid, uint32 /*accountId*/) override
     {
         CharacterDatabase.Execute("DELETE FROM `character_journal` WHERE `guid` = {}", guid.GetCounter());
         CharacterDatabase.Execute("DELETE FROM `character_journal_event` WHERE `guid` = {}", guid.GetCounter());
+        CharacterDatabase.Execute("DELETE FROM `character_journal_book` WHERE `guid` = {}", guid.GetCounter());
     }
 
     void OnPlayerLogin(Player* player) override
     {
         if (g_jc.enabled && !player->GetSession()->IsBot())
-            Refresh(player);
+            Carry(player);
+    }
+
+    // A book thrown away takes its pages along: the volume's entries leave the database too. An open volume begins
+    // again empty (the diary at once), so nothing of what was destroyed comes back.
+    void OnPlayerAfterDestroyItem(Player* player, uint32 itemEntry, ObjectGuid::LowType itemGuid, uint32 /*count*/) override
+    {
+        if (!g_jc.enabled || (itemEntry != g_jc.item && itemEntry != g_jc.novelItem))
+            return;
+        ObjectGuid::LowType guid = player->GetGUID().GetCounter();
+        for (Book b : Books(guid))
+        {
+            if (b.item != itemGuid)
+                continue;
+            CharacterDatabase.DirectExecute("DELETE FROM `character_journal` WHERE `guid` = {} AND `style` = {} AND `n` >= {} AND `n` <= {}",
+                                            guid, b.style, b.first, b.last ? b.last : 0xFFFFFFFFu);
+            CharacterDatabase.DirectExecute("DELETE FROM `character_journal_book` WHERE `guid` = {} AND `style` = {} AND `volume` = {}",
+                                            guid, b.style, b.volume);
+            ChatHandler(player->GetSession()).SendSysMessage(("|cffe6c35c[Journal]|r Volume " + std::to_string(b.volume) +
+                " of your " + (b.style == 1 ? "novel" : "diary") + " is gone, its pages with it.").c_str());
+            if (b.last == 0 && b.style == 0)
+            {
+                // a fresh diary, numbered after the volumes that are left
+                uint32 next = 1;
+                for (Book const& o : Books(guid))
+                    if (o.style == 0)
+                        next = std::max(next, o.volume + 1);
+                uint32 from = 1;
+                if (QueryResult r = CharacterDatabase.Query("SELECT MAX(`n`) FROM `character_journal` WHERE `guid` = {}", guid))
+                    from = r->Fetch()[0].Get<uint32>() + 1;
+                Book fresh{ 0, next, "", 0, from, 0 };
+                SaveBook(guid, fresh);
+                Refresh(player, fresh, true);
+            }
+            SendBooks(player);
+            return;
+        }
     }
 
     void OnPlayerCompleteQuest(Player* player, Quest const* quest) override
@@ -390,6 +658,7 @@ public:
     {
         g_jc.enabled = sConfigMgr->GetOption<bool>("PersonalJourney.Journal.Enable", true);
         g_jc.item = sConfigMgr->GetOption<uint32>("PersonalJourney.Journal.Item", 9901001);
+        g_jc.novelItem = sConfigMgr->GetOption<uint32>("PersonalJourney.Journal.NovelItem", 9901002);
         g_jc.maxTokens = sConfigMgr->GetOption<uint32>("PersonalJourney.Journal.MaxTokens", 2500);
     }
 
@@ -416,6 +685,8 @@ public:
         {
             { "diary", HandleDiary, SEC_PLAYER, Console::No },
             { "novel", HandleNovel, SEC_PLAYER, Console::No },
+            { "books", HandleBooks, SEC_PLAYER, Console::No },
+            { "title", HandleTitle, SEC_PLAYER, Console::No },
         };
         static ChatCommandTable root = { { "journal", journal } };
         return root;
@@ -433,6 +704,38 @@ public:
 
     static bool HandleDiary(ChatHandler* handler) { return Go(handler, 0); }
     static bool HandleNovel(ChatHandler* handler) { return Go(handler, 1); }
+
+    // the add-on asks where the books are, for their tooltips
+    static bool HandleBooks(ChatHandler* handler)
+    {
+        if (Player* p = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr)
+            SendBooks(p);
+        return true;
+    }
+
+    // .journal title diary|novel <volume> <title>; an empty title gives the volume its first page's title again
+    static bool HandleTitle(ChatHandler* handler, std::string style, uint32 volume, Tail title)
+    {
+        Player* p = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (!p || !g_jc.enabled)
+            return true;
+        uint8 st = (style == "novel" || style == "Novel") ? 1 : 0;
+        std::string t(title);
+        t.erase(std::remove_if(t.begin(), t.end(), [](char c) { return c == '\t' || c == '\n' || c == '|'; }), t.end());
+        for (Book b : Books(p->GetGUID().GetCounter()))
+            if (b.style == st && b.volume == volume)
+            {
+                b.title = t.substr(0, 80);
+                SaveBook(p->GetGUID().GetCounter(), b);
+                Refresh(p, b, false);
+                SendBooks(p);
+                handler->SendSysMessage("|cffe6c35c[Journal]|r The book has its title.");
+                JWhisper(p, "PJ\tJOURNAL\tTITLED");
+                return true;
+            }
+        handler->SendSysMessage("|cffe6c35c[Journal]|r You carry no such volume.");
+        return true;
+    }
 };
 
 void AddSC_personal_journal()

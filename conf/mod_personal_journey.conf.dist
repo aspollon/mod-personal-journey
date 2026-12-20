@@ -172,16 +172,21 @@ PersonalJourney.Travel.After = 5
 #
 #    PersonalJourney.Journal.Enable
 #    PersonalJourney.Journal.Item
+#    PersonalJourney.Journal.NovelItem
 #    PersonalJourney.Journal.MaxTokens
-#        Description: The journal. Every character carries an Adventurer's Journal (given at login, like a hearthstone,
-#                     again if it was thrown away). What happens on the road is noted - tasks finished, places reached,
-#                     growing stronger - and with the journal open the player writes the next entry: a diary page in
-#                     his own voice or a chapter of a novel about him, made by the language model from what happened
-#                     since the last entry. Entries are kept; the book shows the newest, and its text can be copied out.
-#                     Commands: .journal diary, .journal novel. Item: the journal's item entry. MaxTokens: the longest
-#                     answer for one entry.
-#        Default:     1, 9901001, 2500
+#        Description: The journal. Every character carries an Adventurer's Journal, his diary (given at login, like a
+#                     hearthstone). What happens on the road is noted - tasks finished, places reached, growing
+#                     stronger - and with a book open the player writes the next entry: a diary page in his own voice,
+#                     or a chapter of a novel about him, which goes into a book of its own (the Adventurer's Novel,
+#                     given with the first chapter). The books fill in volumes: an entry that no longer fits opens the
+#                     next volume whole; full volumes are kept and read from the first page on. The player can give
+#                     each volume a title (shown on its first page and, with the add-on, in its tooltip). A book
+#                     thrown away takes its entries out of the database with it.
+#                     Commands: .journal diary, .journal novel, .journal title diary|novel <volume> <title>.
+#                     Item, NovelItem: the books' item entries. MaxTokens: the longest answer for one entry.
+#        Default:     1, 9901001, 9901002, 2500
 
 PersonalJourney.Journal.Enable = 1
 PersonalJourney.Journal.Item = 9901001
+PersonalJourney.Journal.NovelItem = 9901002
 PersonalJourney.Journal.MaxTokens = 2500
