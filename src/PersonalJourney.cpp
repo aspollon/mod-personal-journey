@@ -94,8 +94,11 @@ namespace
         uint32 source = 0;     // gathering: the creature that carries it
         std::string name;
         std::string where;     // visiting: the place the person stands
-        float x = 0, y = 0, z = 0; // exploring: the spot to reach
+        float x = 0, y = 0, z = 0; // exploring: the spot to reach; visiting: where the person stands
     };
+
+    // Where a task being planned starts: the hero, or the person he will hand in the task he holds to.
+    struct Origin { uint16 map = 0; float x = 0, y = 0, z = 0; uint32 zone = 0, area = 0; };
 
     struct JQuest
     {
@@ -104,7 +107,8 @@ namespace
         uint32 giver = 0, ender = 0, target = 0, count = 0, zone = 0;
         float tx = 0, ty = 0, tz = 0;   // exploring: the spot to reach
         uint32 target2 = 0, target3 = 0, count2 = 0, count3 = 0;   // a mixed hunt: more kinds of creature
-        std::string title, text, objective, progress, done;
+        std::string title, text, objective, progress, done, greeting;
+        Origin endAt;                // where the one who takes it back stands (the next task is written for there)
         std::vector<QuestPOI> poi;   // where the map shows it; worked out again on every Apply
         std::vector<uint32> rewards; // the three items to choose from
     };
@@ -134,6 +138,12 @@ namespace
         bool pRetried = false;
         std::deque<uint32> recent;      // the last targets, never offered again soon          // the next task comes from this one (a talk asked for it, or a decline)
         std::vector<Choice> pChoices;
+        Origin pAt;                     // where the giver of the task being written stands
+        // the next task, written while this one is done: for the place it is handed in
+        std::shared_ptr<JPlayer> prep;
+        uint32 prepGen = 0;
+        bool prepReady = false, prepOk = false;
+        std::string prepText;
     };
 
     struct Spot { uint16 map; float x, y, z; uint32 entry; };
@@ -161,6 +171,17 @@ namespace
     std::mt19937 g_rng{ std::random_device{}() };
 
     uint32 Rand(uint32 lo, uint32 hi) { return std::uniform_int_distribution<uint32>(lo, hi)(g_rng); }
+
+    Origin g_at;   // world thread: the choice builders measure from here
+    float Dist(float x, float y) { return std::hypot(x - g_at.x, y - g_at.y); }
+    Origin OriginAt(uint16 map, float x, float y, float z)
+    {
+        Origin o;
+        o.map = map; o.x = x; o.y = y; o.z = z;
+        o.zone = sMapMgr->GetZoneId(PHASEMASK_NORMAL, map, x, y, z);
+        o.area = sMapMgr->GetAreaId(PHASEMASK_NORMAL, map, x, y, z);
+        return o;
+    }
 
     // The quest's texts and money are protected; a shell lent to one character is rewritten for him.
     struct QuestAccess : Quest
@@ -309,14 +330,14 @@ namespace
     {
         if (!Suits(p, map, x, y))
             return false;
-        if (sMapMgr->GetZoneId(PHASEMASK_NORMAL, map, x, y, z) == p->GetZoneId())
+        if (sMapMgr->GetZoneId(PHASEMASK_NORMAL, map, x, y, z) == g_at.zone)
             return true;
         // corner points only, so long ways fit; a way cut short still counts when it got most of the way there
         PathGenerator path(p);
         path.SetUseStraightPath(true);
-        path.SetPathLengthLimit(std::max(400.0f, p->GetDistance2d(x, y) * 3.0f));
-        float straight = p->GetDistance2d(x, y);
-        if (!path.CalculatePath(x, y, z, false) || (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORT | PATHFIND_SHORTCUT)))
+        path.SetPathLengthLimit(std::max(400.0f, Dist(x, y) * 3.0f));
+        float straight = Dist(x, y);
+        if (!path.CalculatePath(g_at.x, g_at.y, g_at.z, x, y, z, false) || (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORT | PATHFIND_SHORTCUT)))
             return false;
         Movement::PointsArray const& pts = path.GetPath();
         if (pts.empty())
@@ -341,9 +362,9 @@ namespace
         std::vector<Near> near;
         for (Prey const& s : g_prey)
         {
-            if (s.map != p->GetMapId() || s.elite != elite || (!elite && g_preyCount[s.entry] < 3))
+            if (s.map != g_at.map || s.elite != elite || (!elite && g_preyCount[s.entry] < 3))
                 continue;   // a creature that lives once or twice (a named one) is no pack to thin
-            float d = p->GetDistance2d(s.x, s.y);
+            float d = Dist(s.x, s.y);
             if (d > range || d < 25.0f)
                 continue;
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s.entry);
@@ -410,9 +431,9 @@ namespace
         std::vector<Spot const*> near;
         for (Spot const& s : g_givers)
         {
-            if (s.map != p->GetMapId() || s.entry == giverEntry)
+            if (s.map != g_at.map || s.entry == giverEntry)
                 continue;
-            float d = p->GetDistance2d(s.x, s.y);
+            float d = Dist(s.x, s.y);
             if (d < g_cfg.talkMin || d > g_cfg.talkMax)
                 continue;
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s.entry);
@@ -431,7 +452,7 @@ namespace
                 continue;
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s->entry);
             std::string who = t->Name + (t->SubName.empty() ? "" : " <" + t->SubName + ">");
-            out.push_back({ s->entry, 0, who, PlaceOf(s->map, s->x, s->y, s->z) });
+            out.push_back({ s->entry, 0, who, PlaceOf(s->map, s->x, s->y, s->z), s->x, s->y, s->z });
             if (out.size() >= 5)
                 break;
         }
@@ -441,12 +462,12 @@ namespace
     // Places worth a look: other parts of the land around, named by the game's own area names, at a spawn there.
     std::vector<Choice> ExploreChoices(Player* p)
     {
-        uint32 here = p->GetAreaId();
+        uint32 here = g_at.area;
         std::vector<Spot> spots;
         for (Prey const& s : g_prey)
-            if (s.map == p->GetMapId())
+            if (s.map == g_at.map)
             {
-                float d = p->GetDistance2d(s.x, s.y);
+                float d = Dist(s.x, s.y);
                 if (d >= 250.0f && d <= g_cfg.exploreRadius)
                     spots.push_back({ s.map, s.x, s.y, s.z, s.entry });
             }
@@ -593,14 +614,59 @@ namespace
         return found;
     }
 
-    std::string BuildPrompt(Player* p, JPlayer const& jp, Creature* giver, uint8 type, std::vector<Choice> const& choices)
+    // The answer's form: the service holds the model to these fields; what goes in them is the model's own.
+    std::string const QuestSchema = R"({"type":"object","properties":{"pick":{"type":"integer"},"greeting":{"type":"string"},)"
+        R"("title":{"type":"string"},"text":{"type":"string"},"objective":{"type":"string"},"progress":{"type":"string"},)"
+        R"("done":{"type":"string"},"story":{"type":"string","enum":["on","end"]}},)"
+        R"("required":["pick","greeting","title","text","objective","progress","done"]})";
+
+    // One field of a flat JSON object: a string (escapes undone) or a number as text; empty when it is not there.
+    std::string JsonField(std::string const& text, char const* key)
     {
-        CreatureTemplate const* t = giver->GetCreatureTemplate();
+        std::string k = std::string("\"") + key + "\"";
+        size_t at = text.find(k);
+        if (at == std::string::npos)
+            return "";
+        at = text.find(':', at + k.size());
+        if (at == std::string::npos)
+            return "";
+        at = text.find_first_not_of(" \t\r\n", at + 1);
+        if (at == std::string::npos)
+            return "";
+        std::string out;
+        if (text[at] != '"')
+        {
+            while (at < text.size() && (std::isdigit(uint8(text[at])) || text[at] == '-'))
+                out += text[at++];
+            return out;
+        }
+        for (size_t i = at + 1; i < text.size(); ++i)
+        {
+            char c = text[i];
+            if (c == '"')
+                return out;
+            if (c == '\\' && i + 1 < text.size())
+            {
+                char e = text[++i];
+                if (e == 'n') out += ' ';
+                else if (e == 't') out += ' ';
+                else if (e == 'u' && i + 4 < text.size()) { out += '\''; i += 4; }   // a curly quote, mostly
+                else out += e;
+                continue;
+            }
+            out += c;
+        }
+        return out;
+    }
+
+    std::string BuildPrompt(Player* p, JPlayer const& jp, CreatureTemplate const* t, std::string const& giverName, uint8 type,
+                            std::vector<Choice> const& choices)
+    {
         std::ostringstream s;
         s << "You write one quest for a World of Warcraft roleplay server. Write in English, warm and in the world's own"
              " voice, no game terms like 'quest', 'level' or 'XP'.\n";
-        s << "Quest giver: " << giver->GetName() << (t->SubName.empty() ? "" : " <" + t->SubName + ">") << ", "
-          << RoleWord(RoleOf(t)) << ", in " << PlaceOf(p->GetMapId(), p->GetPositionX(), p->GetPositionY(), p->GetPositionZ())
+        s << "Quest giver: " << giverName << (t->SubName.empty() ? "" : " <" + t->SubName + ">") << ", "
+          << RoleWord(RoleOf(t)) << ", in " << PlaceOf(g_at.map, g_at.x, g_at.y, g_at.z)
           << ".\n";
         ChrRacesEntry const* race = sChrRacesStore.LookupEntry(p->getRace());
         ChrClassesEntry const* cls = sChrClassesStore.LookupEntry(p->getClass());
@@ -651,7 +717,7 @@ namespace
             s << "This task begins a story that will go on over many tasks: a trouble too big for one errand.\n";
         else if (jp.arcLen)
             s << "This task is chapter " << (jp.arcStep + 1) << " of the hero's ongoing story (the earlier quests above)"
-              << (giver->GetEntry() == jp.arcGiver ? ", told by the same giver" : ", now picked up by this giver, who has heard of it")
+              << (t->Entry == jp.arcGiver ? ", told by the same giver" : ", now picked up by this giver, who has heard of it")
               << ". Carry it on; end it only where it has truly come to its end.\n";
         // no sample reasons here: the model copies whatever concrete example it is given into every quest
         s << "Every task needs a reason of its own that belongs to this place, this giver and these targets: who needs it"
@@ -659,24 +725,25 @@ namespace
         s << "The OBJECTIVE names the target plainly (who to bring word to, what to slay or gather, where to go).\n";
         s << "The TEXT tells a little story in three to five sentences: what happened, who is affected, why it matters to"
              " the giver. The DONE line answers what the hero did and closes that story in one or two sentences.\n";
+        s << "The GREETING is the first thing the giver calls out to catch the hero's eye as they pass: one short,"
+             " natural sentence in the giver's own voice, with $N, that fits who the giver is and what weighs on them.\n";
         s << "Make it fit the giver's role and, if there is one, continue their story. Do not think out loud, do not explain."
-             " Reply with exactly six lines, each starting with its key, filled with your own words, like this example:\n"
-             "PICK: 2\n"
-             "TITLE: Smoke over the Old Mill\n"
-             "TEXT: You there, you have the look of someone who can handle themselves. Something has been setting fires near"
-             " the old mill, and my men are spread thin. Will you look into it?\n"
-             "OBJECTIVE: Find out who is setting fires near the old mill.\n"
-             "PROGRESS: Any news from the mill? Every night the smoke grows thicker.\n"
-             "DONE: "
+             " Reply with one JSON object and nothing else, its fields filled with your own words, like this example:\n"
+             "{\"pick\": 2, \"greeting\": \"$N, over here! You look like you can keep your head in a fire.\", "
+             "\"title\": \"Smoke over the Old Mill\", "
+             "\"text\": \"Something has been setting fires near the old mill, and my men are spread thin. Will you look into it?\", "
+             "\"objective\": \"Find out who is setting fires near the old mill.\", "
+             "\"progress\": \"Any news from the mill? Every night the smoke grows thicker.\", "
+             "\"done\": \""
           << (type == J_TALK ? "A message for me? Ah, I had hoped for word from that quarter. Thank you, friend."
                              : "So that was the cause. You have done this town a real service.")
-          << "\n"
-             "Now write the lines for this quest, the DONE line "
+          << "\"" << (jp.arcLen ? ", \"story\": \"on\"" : "") << "}\n"
+             "Now write the object for this quest. pick is the number of your choice from the list; done is "
           << (type == J_TALK ? "spoken by the person who receives the message, as themselves: they answer the message, never"
                                " say their own name, and the quest giver is not with them."
                              : "spoken by the quest giver.") << "\n";
         if (jp.arcLen)
-            s << "Then a seventh line: STORY: on (the story goes on after this task) or STORY: end (this task ends it).\n";
+            s << "story is \"on\" when the story goes on after this task, \"end\" when this task ends it.\n";
         return s.str();
     }
 
@@ -1118,6 +1185,8 @@ namespace
         }
         jp.q = JQuest();
         jp.state = S_NONE;
+        jp.prep.reset();
+        jp.prepReady = false;
     }
 
     // ---- storage ---------------------------------------------------------------------------------------------
@@ -1224,7 +1293,15 @@ namespace
             {
                 c->SetFacingToObject(p);
                 c->HandleEmoteCommand(EMOTE_ONESHOT_WAVE);
-                c->Say(std::string(p->GetName()) + "! A moment of your time, if you would.", LANG_UNIVERSAL, p);
+                // the model's own call; a few plain ones when it gave none
+                static char const* const plain[] = { "$N! A moment of your time, if you would.", "$N, over here!",
+                    "You there, $N! I could use someone like you.", "$N! Have you a moment?", "Hold a moment, $N. I need a hand." };
+                std::string line = q.greeting.size() >= 6 && q.greeting.size() <= 160 ? q.greeting : plain[Rand(0, 4)];
+                for (size_t at; (at = line.find("$N")) != std::string::npos;)
+                    line.replace(at, 2, p->GetName());
+                for (size_t at; (at = line.find("$n")) != std::string::npos;)
+                    line.replace(at, 2, p->GetName());
+                c->Say(line, LANG_UNIVERSAL, p);
             }
     }
 
@@ -1239,7 +1316,19 @@ namespace
         uint32 pick = 1;
         JQuest q;
         std::string text = StripThoughts(raw);
-        if (ok)
+        bool json = ok && text.find('{') != std::string::npos &&
+                    (!JsonField(text, "text").empty() || !JsonField(text, "title").empty());
+        if (json)
+        {
+            pick = uint32(std::atoi(JsonField(text, "pick").c_str()));
+            q.greeting = Clean(JsonField(text, "greeting"));
+            q.title = Clean(JsonField(text, "title"));
+            q.text = Clean(JsonField(text, "text"));
+            q.objective = Clean(JsonField(text, "objective"));
+            q.progress = Clean(JsonField(text, "progress"));
+            q.done = Clean(JsonField(text, "done"));
+        }
+        else if (ok)
         {
             pick = uint32(std::atoi(Line(text, "PICK").c_str()));
             q.title = Line(text, "TITLE");
@@ -1338,10 +1427,10 @@ namespace
             jp.pRetried = true;
             uint32 gen = ++jp.genId;
             ObjectGuid::LowType guid = p->GetGUID().GetCounter();
-            std::string again = jp.pPrompt + "Your last answer could not be used. Write all the lines, each on its own line"
-                                             " and starting with its key, and nothing else - and tell of the creatures,"
+            std::string again = jp.pPrompt + "Your last answer could not be used. Reply with the JSON object only, every"
+                                             " field filled - and tell of the creatures,"
                                              " people or places listed above by their names, no others; each speaker says I, never their own name.\n";
-            if (CoaChatBridge::Generate(again, g_cfg.maxTokens, [guid, gen](bool ok2, std::string const& t2)
+            if (CoaChatBridge::GenerateJson(again, g_cfg.maxTokens, QuestSchema, [guid, gen](bool ok2, std::string const& t2)
                 {
                     std::lock_guard<std::mutex> lock(g_doneLock);
                     g_done.push_back({ guid, gen, ok2, t2 });
@@ -1404,8 +1493,9 @@ namespace
         {
             std::string low = Lower(text);
             size_t at = low.rfind("story:");   // read raw: "on" and "end" are too short for Line()'s checks
-            storyEnds = (jp.arcStep > 0 && at != std::string::npos && low.substr(at + 6, 12).find("end") != std::string::npos) ||
-                        jp.arcStep >= 99;
+            bool saysEnd = json ? Lower(JsonField(text, "story")) == "end"
+                                : at != std::string::npos && low.substr(at + 6, 12).find("end") != std::string::npos;
+            storyEnds = (jp.arcStep > 0 && saysEnd) || jp.arcStep >= 99;
         }
         if (storyEnds)
             jp.arcLen = 2;   // the last chapter is out
@@ -1447,6 +1537,7 @@ namespace
             q.target = c.entry;
             q.count = q.type == J_BOUNTY || q.type == J_DUNGEON ? 1 : q.type == J_PVP ? Rand(5, 10) : q.type == J_KILL ? Rand(5, 9) : Rand(4, 7);
         }
+        q.endAt = q.type == J_TALK ? OriginAt(jp.pAt.map, c.x, c.y, c.z) : jp.pAt;
         if (q.title.size() > 60)
             q.title.resize(60);
         if (jp.pMixed && q.title.empty())
@@ -1475,43 +1566,19 @@ namespace
         Offer(p, jp, q);
     }
 
-    void Start(Player* p, JPlayer& jp)
+    // Everything a task needs but the words: kind, choices, giver; the prompt for the model. Measured from g_at.
+    // Empty when there is nothing to offer around there.
+    std::string Plan(Player* p, JPlayer& jp, CreatureTemplate const* gt, std::string const& giverName, ObjectGuid giverGuid)
     {
-        time_t now = GameTime::GetGameTime().count();
-        Creature* giver = nullptr;
-        if (!jp.forceGiver.IsEmpty())
-        {
-            Creature* c = ObjectAccessor::GetCreature(*p, jp.forceGiver);
-            if (c && c->IsAlive() && c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) && p->IsWithinDist(c, 60.0f))
-                giver = c;
-            jp.forceGiver.Clear();
-        }
-        if (!giver && jp.arcLen)   // a story goes on with the one who began it, while they are near
-        {
-            std::list<Creature*> found;
-            GiverCheck check{ p, g_cfg.offerRadius };
-            Acore::CreatureListSearcher<GiverCheck> searcher(p, found, check);
-            Cell::VisitObjects(p, searcher, g_cfg.offerRadius);
-            for (Creature* c : found)
-                if (c->GetEntry() == jp.arcGiver)
-                    giver = c;
-        }
-        if (!giver)
-            giver = FindGiver(p, jp.lastGiver);   // far from them, whoever is near picks the story up
         if (!jp.arcLen && Rand(1, 100) <= g_cfg.arcChance)
         {
-            jp.arcGiver = giver->GetEntry();
+            jp.arcGiver = gt->Entry;
             jp.arcLen = 1;
             jp.arcStep = 0;
         }
-        if (!giver)
-        {
-            jp.nextTry = now + g_cfg.scanSeconds;
-            return;
-        }
-        Role role = RoleOf(giver->GetCreatureTemplate());
+        Role role = RoleOf(gt);
         std::vector<Choice> prey = HuntChoices(p, false);
-        std::vector<Choice> kinds[J_TYPES] = { VisitChoices(p, giver->GetEntry()), prey, GatherChoices(prey),
+        std::vector<Choice> kinds[J_TYPES] = { VisitChoices(p, gt->Entry), prey, GatherChoices(prey),
                                                p->GetLevel() >= g_cfg.bountyMinLevel ? HuntChoices(p, true) : std::vector<Choice>(),
                                                ExploreChoices(p), DungeonChoices(p), PvpChoices(p) };
         // after a message, a different kind of work: the journey should not be a postal round
@@ -1554,10 +1621,7 @@ namespace
             if (!kinds[t].empty())
                 total += Weight(role, t);
         if (!total)
-        {
-            jp.nextTry = now + g_cfg.scanSeconds * 3;
-            return;
-        }
+            return "";
         uint32 roll = Rand(1, total);
         uint8 type = 0;
         for (uint8 t = 0; t < J_TYPES; ++t)
@@ -1573,27 +1637,151 @@ namespace
         jp.q = JQuest();
         jp.q.type = type;
         jp.lastType = type;
-        jp.pGiver = giver->GetEntry();
-        jp.pGiverName = giver->GetName();
-        jp.pGiverGuid = giver->GetGUID();
+        jp.pGiver = gt->Entry;
+        jp.pGiverName = giverName;
+        jp.pGiverGuid = giverGuid;
+        jp.pAt = g_at;
         jp.pChoices = kinds[type];
-        jp.state = S_PENDING;
-        uint32 gen = ++jp.genId;
-        ObjectGuid::LowType guid = p->GetGUID().GetCounter();
         jp.pHeirloom = (g_cfg.heirloomEvery && (jp.finished + 1) % g_cfg.heirloomEvery == 0) ||
                        (type == J_BOUNTY && g_cfg.heirloomBountyPct && Rand(1, 100) <= g_cfg.heirloomBountyPct);
         if (jp.pHeirloom && !PickHeirloom(p))
             jp.pHeirloom = false;   // nothing left that fits him: an ordinary chapter
-        std::string prompt = BuildPrompt(p, jp, giver, type, jp.pChoices);
+        std::string prompt = BuildPrompt(p, jp, gt, giverName, type, jp.pChoices);
         jp.pPrompt = prompt;
         jp.pRetried = false;
-        bool sent = CoaChatBridge::Generate(prompt, g_cfg.maxTokens, [guid, gen](bool ok, std::string const& text)
+        return prompt;
+    }
+
+    void Start(Player* p, JPlayer& jp)
+    {
+        time_t now = GameTime::GetGameTime().count();
+        Creature* giver = nullptr;
+        if (!jp.forceGiver.IsEmpty())
+        {
+            Creature* c = ObjectAccessor::GetCreature(*p, jp.forceGiver);
+            if (c && c->IsAlive() && c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) && p->IsWithinDist(c, 60.0f))
+                giver = c;
+            jp.forceGiver.Clear();
+        }
+        if (!giver && jp.arcLen)   // a story goes on with the one who began it, while they are near
+        {
+            std::list<Creature*> found;
+            GiverCheck check{ p, g_cfg.offerRadius };
+            Acore::CreatureListSearcher<GiverCheck> searcher(p, found, check);
+            Cell::VisitObjects(p, searcher, g_cfg.offerRadius);
+            for (Creature* c : found)
+                if (c->GetEntry() == jp.arcGiver)
+                    giver = c;
+        }
+        if (!giver)
+            giver = FindGiver(p, jp.lastGiver);   // far from them, whoever is near picks the story up
+        if (!giver)
+        {
+            jp.nextTry = now + g_cfg.scanSeconds;
+            return;
+        }
+        g_at = OriginAt(giver->GetMapId(), giver->GetPositionX(), giver->GetPositionY(), giver->GetPositionZ());
+        jp.q = JQuest();
+        std::string prompt = Plan(p, jp, giver->GetCreatureTemplate(), giver->GetName(), giver->GetGUID());
+        if (prompt.empty())
+        {
+            jp.nextTry = now + g_cfg.scanSeconds * 3;
+            return;
+        }
+        jp.state = S_PENDING;
+        uint32 gen = ++jp.genId;
+        ObjectGuid::LowType guid = p->GetGUID().GetCounter();
+        bool sent = CoaChatBridge::GenerateJson(prompt, g_cfg.maxTokens, QuestSchema, [guid, gen](bool ok, std::string const& text)
         {
             std::lock_guard<std::mutex> lock(g_doneLock);
             g_done.push_back({ guid, gen, ok, text });
         });
         if (!sent)   // no model, or its queue is full: the quest is written from the plain wording
             Finish(p, jp, false, "");
+    }
+
+    // While the hero does a task, the next one is written for the person he hands it in to: it is ready when he
+    // comes back, and that person tells the next chapter. Planned on a copy of him as he will be then.
+    void Prepare(Player* p, JPlayer& jp)
+    {
+        jp.prep.reset();
+        jp.prepReady = false;
+        JQuest const& now = jp.q;
+        CreatureTemplate const* gt = sObjectMgr->GetCreatureTemplate(now.ender);
+        if (!gt || (now.endAt.x == 0.0f && now.endAt.y == 0.0f))
+            return;
+        auto fut = std::make_shared<JPlayer>(jp);
+        fut->prep.reset();
+        ++fut->finished;
+        if (fut->arcLen == 2)
+            fut->arcLen = fut->arcStep = 0;
+        else if (fut->arcLen)
+            ++fut->arcStep;
+        CreatureTemplate const* og = sObjectMgr->GetCreatureTemplate(now.giver);
+        fut->story.push_back(now.title + " (for " + (og ? og->Name : std::string("someone")) + " in " +
+                             AreaName(now.endAt.zone) + "): " + now.objective + " - done.");
+        while (fut->story.size() > 10)
+            fut->story.pop_front();
+        fut->lastGiver = 0;
+        fut->q = JQuest();
+        g_at = now.endAt;
+        if (Plan(p, *fut, gt, gt->Name, ObjectGuid::Empty).empty())
+            return;
+        fut->q.type = fut->lastType;
+        uint32 gen = ++jp.genId;
+        jp.prep = fut;
+        jp.prepGen = gen;
+        ObjectGuid::LowType guid = p->GetGUID().GetCounter();
+        if (!CoaChatBridge::GenerateJson(fut->pPrompt, g_cfg.maxTokens, QuestSchema, [guid, gen](bool ok, std::string const& text)
+            {
+                std::lock_guard<std::mutex> lock(g_doneLock);
+                g_done.push_back({ guid, gen, ok, text });
+            }))
+        {
+            jp.prepReady = true;   // no model now: the plain wording, at once
+            jp.prepOk = false;
+        }
+    }
+
+    // Handed in to the one the next task was written for: it is offered right away (or as soon as it is written).
+    bool TakePrepared(Player* p, JPlayer& jp)
+    {
+        std::shared_ptr<JPlayer> fut = jp.prep;
+        jp.prep.reset();
+        if (!fut)
+            return false;
+        Creature* giver = nullptr;
+        std::list<Creature*> found;
+        GiverCheck check{ p, 60.0f };
+        Acore::CreatureListSearcher<GiverCheck> searcher(p, found, check);
+        Cell::VisitObjects(p, searcher, 60.0f);
+        for (Creature* c : found)
+            if (c->GetEntry() == fut->pGiver)
+                giver = c;
+        if (!giver)
+            return false;
+        jp.q = JQuest();
+        jp.q.type = fut->q.type;
+        jp.lastType = fut->lastType;
+        jp.declinedType = 255;
+        jp.declinedTarget = 0;
+        jp.pGiver = fut->pGiver;
+        jp.pGiverName = giver->GetName();
+        jp.pGiverGuid = giver->GetGUID();
+        jp.pAt = fut->pAt;
+        jp.pChoices = fut->pChoices;
+        jp.pMixed = fut->pMixed;
+        jp.pHeirloom = fut->pHeirloom;
+        jp.pPrompt = fut->pPrompt;
+        jp.pRetried = false;
+        jp.arcGiver = fut->arcGiver;
+        jp.arcLen = fut->arcLen;
+        jp.arcStep = fut->arcStep;
+        jp.state = S_PENDING;
+        jp.genId = jp.prepGen;
+        if (jp.prepReady)
+            Finish(p, jp, jp.prepOk, jp.prepText);
+        return true;
     }
 
     void Update()
@@ -1607,6 +1795,13 @@ namespace
         {
             auto it = g_players.find(d.guid);
             Player* p = ObjectAccessor::FindPlayerByLowGUID(d.guid);
+            if (it != g_players.end() && it->second.prep && d.genId == it->second.prepGen)
+            {
+                it->second.prepReady = true;   // kept until the task in hand is handed in
+                it->second.prepOk = d.ok;
+                it->second.prepText = d.text;
+                continue;
+            }
             if (it == g_players.end() || !p || it->second.state != S_PENDING || it->second.genId != d.genId)
                 continue;
             Finish(p, it->second, d.ok, d.text);
@@ -1959,6 +2154,7 @@ public:
         }
         it->second.state = S_ACTIVE;
         Save(it->first, it->second);
+        Prepare(player, it->second);
     }
 
     void OnPlayerQuestAbandon(Player* player, uint32 questId) override
@@ -2008,10 +2204,16 @@ public:
         }
         while (jp.story.size() > 10)
             jp.story.pop_front();
+        std::shared_ptr<JPlayer> fut = jp.prep;
+        bool ready = jp.prepReady;
         Release(jp, it->first);
         jp.nextTry = GameTime::GetGameTime().count() + 4;   // the next chapter follows soon, often from the same hands
         jp.lastGiver = 0;
         Save(it->first, jp);
+        jp.prep = fut;
+        jp.prepReady = ready;
+        if (jp.enabled && !TakePrepared(player, jp))
+            jp.prepReady = false;
     }
 
     void OnPlayerQuestComputeXP(Player* player, Quest const* quest, uint32& xp) override

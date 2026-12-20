@@ -122,6 +122,25 @@ namespace CoaChatBridge
         GenerateFn& fn = Generator();
         return fn && fn(prompt, maxTokens, std::move(done));
     }
+
+    // The same with an answer held to a JSON schema: the service fills exactly its fields (a model or service that
+    // cannot do that gets the prompt as plain text, so the caller still reads loose text too).
+    using GenerateJsonFn = std::function<bool(std::string const& prompt, uint32_t maxTokens, std::string const& schema,
+                                              std::function<void(bool ok, std::string const& text)> done)>;
+    inline GenerateJsonFn& JsonGenerator()
+    {
+        static GenerateJsonFn fn;
+        return fn;
+    }
+
+    inline bool GenerateJson(std::string const& prompt, uint32_t maxTokens, std::string const& schema,
+                             std::function<void(bool ok, std::string const& text)> done)
+    {
+        GenerateJsonFn& fn = JsonGenerator();
+        if (fn)
+            return fn(prompt, maxTokens, schema, std::move(done));
+        return Generate(prompt, maxTokens, std::move(done));   // an older chat module: plain text
+    }
 }
 
 #endif
