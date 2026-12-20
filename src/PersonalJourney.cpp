@@ -661,7 +661,9 @@ namespace
                              : "So that was the cause. You have done this town a real service.")
           << "\n"
              "Now write the lines for this quest, the DONE line "
-          << (type == J_TALK ? "spoken by the person who receives the message." : "spoken by the quest giver.") << "\n";
+          << (type == J_TALK ? "spoken by the person who receives the message, as themselves: they answer the message, never"
+                               " say their own name, and the quest giver is not with them."
+                             : "spoken by the quest giver.") << "\n";
         if (jp.arcLen)
             s << "Then a seventh line: STORY: on (the story goes on after this task) or STORY: end (this task ends it).\n";
         return s.str();
@@ -1345,6 +1347,19 @@ namespace
         if (pick < 1 || pick > jp.pChoices.size())
             pick = 1;
         Choice const& c = jp.pChoices[pick - 1];
+        if (jp.q.type == J_TALK && !q.done.empty())
+        {
+            // the receiver speaks the DONE line: naming himself ("I'll send for Bromos") means it was written as the giver
+            std::string self = Lower(c.name.substr(0, c.name.find(' ')));
+            std::string low = Lower(q.done);
+            for (size_t at = low.find(self); !self.empty() && at != std::string::npos; at = low.find(self, at + 1))
+                if ((at == 0 || !std::isalpha(uint8(low[at - 1]))) &&
+                    (at + self.size() == low.size() || !std::isalpha(uint8(low[at + self.size()]))))
+                {
+                    q.done = "Word from " + jp.pGiverName + "? Thank you for bringing it all this way, $N. I will see to it.";
+                    break;
+                }
+        }
         bool storyEnds = false;
         if (jp.arcLen == 1 && ok)
         {
