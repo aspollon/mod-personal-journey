@@ -644,9 +644,9 @@ namespace
             s << "This task is chapter " << (jp.arcStep + 1) << " of the hero's ongoing story (the earlier quests above)"
               << (giver->GetEntry() == jp.arcGiver ? ", told by the same giver" : ", now picked up by this giver, who has heard of it")
               << ". Carry it on; end it only where it has truly come to its end.\n";
-        s << "Every task needs a reason that belongs to this place and to the hero's story: who needs it and why (the"
-             " garrison's stores run low, so the meat is wanted; the raiders took the miners' tools, so they must be driven"
-             " off). Tie it to what happened before, so the tasks read as one tale that grows.\n";
+        // no sample reasons here: the model copies whatever concrete example it is given into every quest
+        s << "Every task needs a reason of its own that belongs to this place, this giver and these targets: who needs it"
+             " done and why. Tie it to what happened before, so the tasks read as one tale that grows.\n";
         s << "The OBJECTIVE names the target plainly (who to bring word to, what to slay or gather, where to go).\n";
         s << "The TEXT tells a little story in three to five sentences: what happened, who is affected, why it matters to"
              " the giver. The DONE line answers what the hero did and closes that story in one or two sentences.\n";
