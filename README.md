@@ -1,6 +1,8 @@
 # mod-personal-journey
 
-A journey of your own instead of the quests everyone already knows. Prototype, for testing.
+A journey of your own instead of the quests everyone already knows. First release: wishes and ideas are welcome.
+
+Installed through [AFK Realm](https://github.com/aspollon/AFK-Realm) (Manage › Modules › Manage modules), which brings mod-ollama-chat-coa along and has a setup page for it. The quests are best with a free Google AI Studio key (Ollama chat page › *Get a free Google key …*); a local model works as the last fallback, with much more varying quality.
 
 A character turns it on with `.journey on`. From then on he gets no standard quests (the bots keep theirs). Instead
 a quest giver standing near him has something to ask: a task written for this character by the language model of
