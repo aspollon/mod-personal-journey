@@ -1336,13 +1336,16 @@ namespace
         for (uint32 r : q.rewards)
             rewards += (rewards.empty() ? "" : ",") + std::to_string(r);
         uint8 state = jp.state == S_ACTIVE ? S_ACTIVE : S_NONE;
+        std::string recent;
+        for (uint32 r : jp.recent)
+            recent += (recent.empty() ? "" : ",") + std::to_string(r);
         CharacterDatabase.Execute("REPLACE INTO `character_personal_journey` (`guid`, `enabled`, `state`, `type`, `shell`, "
-                                  "`giver`, `ender`, `target`, `count`, `zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished`, `tx`, `ty`, `tz`, `target2`, `count2`, `target3`, `count3`, `arc_giver`, `arc_step`, `arc_len`) "
-                                  "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', '{}', {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                                  "`giver`, `ender`, `target`, `count`, `zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished`, `tx`, `ty`, `tz`, `target2`, `count2`, `target3`, `count3`, `arc_giver`, `arc_step`, `arc_len`, `recent`) "
+                                  "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', '{}', {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, '{}')",
                                   guid, jp.enabled ? 1 : 0, state, q.type, state == S_ACTIVE ? q.shell : 0, q.giver, q.ender,
                                   q.target, q.count, q.zone, Esc(q.title), Esc(q.text), Esc(q.objective), Esc(q.progress),
                                   Esc(q.done), Esc(story), rewards, jp.finished, q.tx, q.ty, q.tz, q.target2, q.count2,
-                                  q.target3, q.count3, jp.arcGiver, jp.arcStep, jp.arcLen);
+                                  q.target3, q.count3, jp.arcGiver, jp.arcStep, jp.arcLen, recent);
     }
 
     void Load(Player* p)
@@ -1351,7 +1354,7 @@ namespace
         JPlayer& jp = g_players[guid];
         jp = JPlayer();
         QueryResult r = CharacterDatabase.Query("SELECT `enabled`, `state`, `type`, `shell`, `giver`, `ender`, `target`, `count`, "
-                                                "`zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished`, `tx`, `ty`, `tz`, `target2`, `count2`, `target3`, `count3`, `arc_giver`, `arc_step`, `arc_len` "
+                                                "`zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished`, `tx`, `ty`, `tz`, `target2`, `count2`, `target3`, `count3`, `arc_giver`, `arc_step`, `arc_len`, `recent` "
                                                 "FROM `character_personal_journey` WHERE `guid` = {}", guid);
         if (!r)
             return;
@@ -1379,6 +1382,12 @@ namespace
         q.tx = f[17].Get<float>(); q.ty = f[18].Get<float>(); q.tz = f[19].Get<float>();
         q.target2 = f[20].Get<uint32>(); q.count2 = f[21].Get<uint32>(); q.target3 = f[22].Get<uint32>(); q.count3 = f[23].Get<uint32>();
         jp.arcGiver = f[24].Get<uint32>(); jp.arcStep = f[25].Get<uint32>(); jp.arcLen = f[26].Get<uint32>();
+        {
+            std::stringstream list(f[27].Get<std::string>());
+            for (std::string v; std::getline(list, v, ',');)
+                if (uint32 id = uint32(std::atoi(v.c_str())))
+                    jp.recent.push_back(id);
+        }
         std::istringstream rw(f[15].Get<std::string>());
         for (std::string r; std::getline(rw, r, ',');)
             if (uint32 id = uint32(std::strtoul(r.c_str(), nullptr, 10)); id && sObjectMgr->GetItemTemplate(id))
@@ -1654,7 +1663,7 @@ namespace
         if (jp.pMixed)
             for (size_t i = 1; i < jp.pChoices.size(); ++i)
                 jp.recent.push_back(jp.pChoices[i].entry);
-        while (jp.recent.size() > 10)
+        while (jp.recent.size() > 40)   // people, creatures, things, places: not soon again, not after a restart either
             jp.recent.pop_front();
         q.type = jp.q.type;
         q.giver = jp.pGiver;
