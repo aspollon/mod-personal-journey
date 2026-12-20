@@ -619,6 +619,7 @@ namespace
             s << "This task closes a long chapter of the hero's journey. The quest giver has an heirloom that has been in their"
                  " family for generations (or one their family lost, which this task brings back) and, in thanks for all the"
                  " hero has done, will hand it over when the task is done. Let the text and the DONE line tell of it.\n";
+        s << "Do not begin any line with a speaker's name or a label; the giver's own name belongs in no line.\n";
         s << "Write only words the quest giver speaks: no actions or gestures (no *nods*, no 'he smiles'), and never say"
              " what the hero does, says or feels.\n";
         if (jp.arcLen && jp.arcStep == 0)
@@ -1219,6 +1220,31 @@ namespace
         }
         if (Lower(q.title + q.text).find("old mill") != std::string::npos)   // the prompt's example, copied
             q.title = q.text = q.objective = q.progress = q.done = "";
+        // a speaker's label ("Merrick: ..." or "Merrick, ...") at the front is the model writing a script, not a line
+        auto unlabel = [&](std::string& line, std::string const& who)
+        {
+            std::string first = who.substr(0, who.find(' '));
+            for (std::string const& n : { who, first })
+            {
+                if (n.empty() || Lower(line).rfind(Lower(n), 0) != 0)
+                    continue;
+                size_t at = n.size();
+                while (at < line.size() && (line[at] == ':' || line[at] == ',' || line[at] == ' ' || line[at] == '-'))
+                    ++at;
+                if (at > n.size() && at < line.size())
+                {
+                    line = line.substr(at);
+                    line[0] = char(std::toupper(uint8(line[0])));
+                }
+                break;
+            }
+        };
+        unlabel(q.text, jp.pGiverName);
+        unlabel(q.progress, jp.pGiverName);
+        unlabel(q.done, jp.pGiverName);
+        if (jp.q.type == J_TALK && !jp.pChoices.empty())
+            for (Choice const& ch : jp.pChoices)
+                unlabel(q.done, ch.name.substr(0, ch.name.find(" <")));
         bool whole = !q.title.empty() && q.text.size() >= 60 && !q.done.empty() && !q.objective.empty();
         if (whole && jp.q.type != J_PVP)
         {
