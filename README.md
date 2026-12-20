@@ -25,6 +25,8 @@ The world map marks where the creatures live and where to turn the task in, as w
 
 A hunt may ask for two or three kinds of creature at once. The journey is one long tale: every task gives its reason and ties into what came before, and stories follow one another, each going on for as long as it carries - one task or a hundred - until the language model ends it; the last chapter pays like a bounty. Far from the one who began a story, whoever is near picks it up. Tasks lead into neighbouring zones too, where the hero can walk and the creatures suit his level.
 
+Not every task pays in gear: coin and experience always, an item only now and then (more often for a bounty or a dungeon, always at the end of a story), and then one to four to choose from. Rewards come only from what creatures drop - no chests, world-placed finds or holiday bags - and suit the hero's class: no shirts, tabards or costumes.
+
 While the hero does a task, the next one is already being written, for the person he hands it in to: it is offered the moment he turns in, and that person tells the next chapter, greeting him in words of their own. The answer is held to a fixed form (a JSON schema), so even a small local model cannot leave a field out; what goes into the fields is all the model's. Personal Journey needs mod-ollama-chat-coa from 2026-12-20 on for that form; an older one still works, with free text.
 
 After a message comes other work where there is any, so the journey does not turn into a postal round.

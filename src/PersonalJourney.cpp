@@ -85,6 +85,8 @@ namespace
         uint32 offerSeconds = 900;
         uint32 moneyPerLevel = 40;
         uint32 maxTokens = 1200;
+        uint32 itemChance[J_TYPES] = { 35, 50, 50, 90, 40, 100, 70 };   // percent of tasks that pay in an item, by kind
+        uint32 choiceOdds[4] = { 35, 30, 25, 10 };                       // one, two, three or four to choose from
     } g_cfg;
 
     // A quest giver, a creature to hunt, an item to gather or a person to visit: what the model may pick from.
@@ -182,6 +184,13 @@ namespace
         o.area = sMapMgr->GetAreaId(PHASEMASK_NORMAL, map, x, y, z);
         return o;
     }
+
+    // How many items a quest offers is private and fixed at load; the packets trust it, so it must match the items a
+    // shell holds now. An explicit instantiation may name a private member: that is the way in.
+    struct ChoiceCountTag { using type = uint32 Quest::*; friend type ChoiceCountOf(ChoiceCountTag); };
+    template <typename Tag, typename Tag::type M>
+    struct Robber { friend typename Tag::type ChoiceCountOf(Tag) { return M; } };
+    template struct Robber<ChoiceCountTag, &Quest::_rewChoiceItemsCount>;
 
     // The quest's texts and money are protected; a shell lent to one character is rewritten for him.
     struct QuestAccess : Quest
@@ -922,10 +931,21 @@ namespace
             if (roll <= (acc += o[q])) { quality = ITEM_QUALITY_NORMAL + q; break; }
         uint32 armour = ArmourKind(p);
         std::vector<uint32> out;
+        // not every task pays in gear, and the choice is not always three: the hero should not be dressed in a day
+        if (!finale && Rand(1, 100) > g_cfg.itemChance[type < J_TYPES ? type : 0])
+            return out;
+        uint32 want = 1;
+        {
+            uint32 r = Rand(1, std::max<uint32>(1, g_cfg.choiceOdds[0] + g_cfg.choiceOdds[1] + g_cfg.choiceOdds[2] + g_cfg.choiceOdds[3]));
+            for (uint32 i = 0, acc = 0; i < 4; ++i)
+                if (r <= (acc += g_cfg.choiceOdds[i])) { want = i + 1; break; }
+        }
+        if (finale)
+            want = std::max<uint32>(want, 3);
         // the rolled quality first; a lower one, then a higher one, where nothing fits
         for (uint32 q : { quality, quality - 1, quality + 1, quality - 2 })
         {
-            if (q < ITEM_QUALITY_NORMAL || q > ITEM_QUALITY_EPIC || out.size() >= 3)
+            if (q < ITEM_QUALITY_NORMAL || q > ITEM_QUALITY_EPIC || out.size() >= want)
                 continue;
             std::vector<ItemTemplate const*> fit;
             for (uint32 id : g_gear)
@@ -935,7 +955,7 @@ namespace
             std::shuffle(fit.begin(), fit.end(), g_rng);
             for (ItemTemplate const* t : fit)
             {
-                if (out.size() >= 3)
+                if (out.size() >= want)
                     break;
                 bool sameSlot = std::any_of(out.begin(), out.end(), [&](uint32 o)
                     { return sObjectMgr->GetItemTemplate(o)->InventoryType == t->InventoryType; });
@@ -949,7 +969,7 @@ namespace
         uint32 const mana = lvl >= 49 ? 13444 : lvl >= 41 ? 13443 : lvl >= 31 ? 6149 : lvl >= 22 ? 3827 : lvl >= 14 ? 3385 : 2455;
         uint32 const food = lvl >= 45 ? 8950 : lvl >= 35 ? 4601 : lvl >= 25 ? 4544 : lvl >= 15 ? 4542 : lvl >= 5 ? 4541 : 4540;
         for (uint32 id : { heal, mana, food })
-            if (out.size() < 3 && sObjectMgr->GetItemTemplate(id))
+            if (out.size() < want && sObjectMgr->GetItemTemplate(id))
                 out.push_back(id);
         return out;
     }
@@ -1144,15 +1164,18 @@ namespace
         Quest const* q = sObjectMgr->GetQuestTemplate(j.shell);
         if (!q)
             return;
-        QuestAccess::Of(q)->Fill(j, MoneyFor(p, j.type));
+        QuestAccess::Of(q)->Fill(j, MoneyFor(p, j.type) * (j.rewards.empty() ? 2 : 1));   // no item: more coin
         Quest* m = const_cast<Quest*>(q);
-        for (uint32 i = 0; i < 3; ++i)
+        uint32 offered = 0;
+        for (uint32 i = 0; i < QUEST_REWARD_CHOICES_COUNT; ++i)
         {
-            uint32 item = i < j.rewards.size() ? j.rewards[i] : 0;
+            uint32 item = i < j.rewards.size() && i < 4 ? j.rewards[i] : 0;
+            offered += item ? 1 : 0;
             m->RewardChoiceItemId[i] = item;
             m->RewardChoiceItemCount[i] = item ? std::max<uint32>(1, std::min<uint32>(5, item == 4540 || item == 4541 || item == 4542 ||
                 item == 4544 || item == 4601 || item == 8950 ? 5 : (sObjectMgr->GetItemTemplate(item)->Class == ITEM_CLASS_CONSUMABLE ? 3 : 1))) : 0;
         }
+        m->*ChoiceCountOf(ChoiceCountTag()) = offered;
         for (uint32 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)   // a shell may last have held a mixed hunt
         {
             m->RequiredNpcOrGo[i] = 0;
@@ -1588,11 +1611,11 @@ namespace
         if (jp.pHeirloom)
             if (uint32 h = PickHeirloom(p))
             {
-                // the chapter's end: the family's heirloom first; the two other choices stay, the window always shows three
+                // the chapter's end: the family's heirloom first, the other choices after it
                 std::vector<uint32> rest = q.rewards;
                 q.rewards = { h };
                 for (uint32 r : rest)
-                    if (q.rewards.size() < 3)
+                    if (q.rewards.size() < 4)
                         q.rewards.push_back(r);
             }
         Offer(p, jp, q);
@@ -2063,6 +2086,16 @@ namespace
         g_cfg.offerSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.OfferLifetime", 900);
         g_cfg.moneyPerLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.CopperPerLevel", 40);
         g_cfg.maxTokens = sConfigMgr->GetOption<uint32>("PersonalJourney.WriterTokens", 1200);
+        {
+            // "35,50,..." in the order talk, slay, gather, bounty, scout, dungeon, battleground
+            std::stringstream list(sConfigMgr->GetOption<std::string>("PersonalJourney.Reward.ItemChance", "35,50,50,90,40,100,70"));
+            std::string v;
+            for (uint32 k = 0; k < J_TYPES && std::getline(list, v, ','); ++k)
+                g_cfg.itemChance[k] = std::min<uint32>(100, uint32(std::atoi(v.c_str())));
+            std::stringstream odds(sConfigMgr->GetOption<std::string>("PersonalJourney.Reward.Choices", "35,30,25,10"));
+            for (uint32 k = 0; k < 4 && std::getline(odds, v, ','); ++k)
+                g_cfg.choiceOdds[k] = uint32(std::atoi(v.c_str()));
+        }
     }
 
     // Tells the client add-on whether the journey is on: an addon whisper to oneself, prefix PJ.

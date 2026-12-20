@@ -126,3 +126,20 @@ PersonalJourney.CopperPerLevel = 40
 #        Default:     1200
 
 PersonalJourney.WriterTokens = 1200
+
+#
+#    PersonalJourney.Reward.ItemChance
+#        Description: Percent of tasks that pay in an item as well as coin and experience, by kind, in the order talk,
+#                     slay, gather, bounty, scout, dungeon, battleground. A task without an item pays twice the coin.
+#                     The last chapter of a story always pays in an item.
+#        Default:     "35,50,50,90,40,100,70"
+
+PersonalJourney.Reward.ItemChance = "35,50,50,90,40,100,70"
+
+#
+#    PersonalJourney.Reward.Choices
+#        Description: When a task pays in an item: the odds of one, two, three or four to choose from (the last
+#                     chapter of a story offers three at least).
+#        Default:     "35,30,25,10"
+
+PersonalJourney.Reward.Choices = "35,30,25,10"
