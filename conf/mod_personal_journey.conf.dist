@@ -154,3 +154,17 @@ PersonalJourney.Reward.Choices = "35,30,25,10"
 #        Default:     0
 
 PersonalJourney.PlainWording = 0
+
+#
+#    PersonalJourney.Travel.Chance
+#    PersonalJourney.Travel.After
+#        Description: Journeys: a task that sends the hero with word to someone in another land, on this continent or
+#                     any other, wherever the hero is high enough for the zone (World Journey's floor) and the people
+#                     are friendly. Not walked: boats, zeppelins and flights count. The person there takes the task
+#                     back and gives the next one, so the journey goes on in the new land.
+#                     Chance: percent of tasks that become a journey. After: once this many tasks were done in one
+#                     zone, seven in ten tasks are a journey until the hero has moved on.
+#        Default:     10, 5
+
+PersonalJourney.Travel.Chance = 10
+PersonalJourney.Travel.After = 5

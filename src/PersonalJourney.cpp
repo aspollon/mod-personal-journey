@@ -85,6 +85,8 @@ namespace
         uint32 offerSeconds = 900;
         uint32 moneyPerLevel = 40;
         uint32 maxTokens = 1200;
+        uint32 travelChance = 10;       // percent: a task sends the hero to someone in another land
+        uint32 travelAfter = 5;         // tasks done in one zone before a journey is all but certain
         bool plainWording = false;      // a failed answer becomes a plain stock quest instead of waiting for a real one
         uint32 itemChance[J_TYPES] = { 35, 50, 50, 90, 40, 100, 70 };   // percent of tasks that pay in an item, by kind
         uint32 choiceOdds[4] = { 35, 30, 25, 10 };                       // one, two, three or four to choose from
@@ -98,6 +100,8 @@ namespace
         std::string name;
         std::string where;     // visiting: the place the person stands
         float x = 0, y = 0, z = 0; // exploring: the spot to reach; visiting: where the person stands
+        uint16 map = 0;            // visiting far away: the person's map (another continent, perhaps)
+        bool far = false;          // a journey into another land
     };
 
     // Where a task being planned starts: the hero, or the person he will hand in the task he holds to.
@@ -146,12 +150,14 @@ namespace
         std::shared_ptr<JPlayer> prep;
         uint32 prepGen = 0;
         uint32 failStreak = 0;
+        uint32 zoneStreak = 0, lastZone = 0;   // tasks done in a row in one zone (not saved)
+        bool pTravel = false;           // the task being written is a journey
         time_t takePrepAt = 0;          // handed in: the prepared task is offered on the next tick          // answers in a row that could not be used: the wait grows
         bool prepReady = false, prepOk = false;
         std::string prepText;
     };
 
-    struct Spot { uint16 map; float x, y, z; uint32 entry; };
+    struct Spot { uint16 map; float x, y, z; uint32 entry; uint32 zone = 0; };
     struct Prey { uint16 map; float x, y, z; uint32 entry; uint8 minLevel, maxLevel; bool elite; };
 
     struct Done { ObjectGuid::LowType guid; uint32 genId; bool ok; std::string text; };
@@ -344,6 +350,8 @@ namespace
             return false;
         if (sMapMgr->GetZoneId(PHASEMASK_NORMAL, map, x, y, z) == g_at.zone)
             return true;
+        if (p->GetMapId() != g_at.map)   // planned for a land across the sea: its navigation mesh is not the hero's
+            return true;
         // corner points only, so long ways fit; a way cut short still counts when it got most of the way there
         PathGenerator path(p);
         path.SetUseStraightPath(true);
@@ -467,6 +475,61 @@ namespace
             out.push_back({ s->entry, 0, who, PlaceOf(s->map, s->x, s->y, s->z), s->x, s->y, s->z });
             if (out.size() >= 5)
                 break;
+        }
+        return out;
+    }
+
+    // Someone in another land who needs word: any zone on any continent the hero is high enough for (World Journey
+    // sets each zone's floor in its creatures), friendly people only. Not walked: boats, zeppelins and flights count.
+    // Two of the nearest zones on this continent, then two from anywhere.
+    std::vector<Choice> TravelChoices(Player* p, uint32 giverEntry)
+    {
+        FactionTemplateEntry const* mine = p->GetFactionTemplateEntry();
+        std::unordered_map<uint32, std::vector<Spot const*>> byZone;
+        for (Spot const& s : g_givers)
+        {
+            if (!s.zone || s.zone == g_at.zone || s.entry == giverEntry)
+                continue;
+            MapEntry const* m = sMapStore.LookupEntry(s.map);
+            if (!m || m->Instanceable())
+                continue;
+            CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s.entry);
+            FactionTemplateEntry const* theirs = t ? sFactionTemplateStore.LookupEntry(t->faction) : nullptr;
+            if (!t || !theirs || !mine || !theirs->IsFriendlyTo(*mine))
+                continue;
+            byZone[s.zone].push_back(&s);
+        }
+        struct Z { uint32 zone; Spot const* s; float d; };
+        std::vector<Z> zones;
+        for (auto& [zone, list] : byZone)
+        {
+            Spot const* s = list[Rand(0, uint32(list.size()) - 1)];
+            if (!Suits(p, s->map, s->x, s->y))
+                continue;
+            float d = s->map == g_at.map ? Dist(s->x, s->y) : 1e9f;
+            zones.push_back({ zone, s, d });
+        }
+        std::sort(zones.begin(), zones.end(), [](Z const& a, Z const& b) { return a.d < b.d; });
+        std::vector<Z> pick;
+        for (Z const& z : zones)
+            if (z.d < 1e9f && pick.size() < 2)
+                pick.push_back(z);
+        std::shuffle(zones.begin(), zones.end(), g_rng);
+        for (Z const& z : zones)
+            if (pick.size() < 4 && std::none_of(pick.begin(), pick.end(), [&](Z const& o) { return o.zone == z.zone; }))
+                pick.push_back(z);
+        std::vector<Choice> out;
+        for (Z const& z : pick)
+        {
+            CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(z.s->entry);
+            Choice c;
+            c.entry = z.s->entry;
+            c.name = t->Name + (t->SubName.empty() ? "" : " <" + t->SubName + ">");
+            c.where = PlaceOf(z.s->map, z.s->x, z.s->y, z.s->z);
+            c.x = z.s->x; c.y = z.s->y; c.z = z.s->z;
+            c.map = z.s->map;
+            c.far = true;
+            out.push_back(c);
         }
         return out;
     }
@@ -694,9 +757,14 @@ namespace
         }
         switch (type)
         {
-            case J_TALK: s << "The task: the quest giver asks the hero ($N) to carry a message or news to someone in another"
-                              " place. That person receives it; they are not the hero, so speak of them, not to them. Choose"
-                              " who:\n"; break;
+            case J_TALK: s << (jp.pTravel
+                              ? "The task: a journey. The quest giver sends the hero ($N) to someone far away in another land,"
+                                " with word, a plea or a warning that matters enough for the long road. The hero finds his own way"
+                                " there (roads, boats, zeppelins, flights): do not describe the route. That person receives it and"
+                                " the hero's road goes on from there; they are not the hero, so speak of them. Choose who:\n"
+                              : "The task: the quest giver asks the hero ($N) to carry a message or news to someone in another"
+                                " place. That person receives it; they are not the hero, so speak of them, not to them. Choose"
+                                " who:\n"); break;
             case J_KILL: s << (jp.pMixed ? "The task: drive off ALL of these creatures that trouble the area; the story names"
                                            " every one of them (write PICK: 1):\n"
                                          : "The task: drive off creatures that trouble the area. Choose which:\n"); break;
@@ -1051,7 +1119,10 @@ namespace
         float x = p->GetPositionX(), y = p->GetPositionY();
         if (j.type == J_TALK)
         {
-            AreaOf(g_givers, j.ender, map, x, y, 1.0f, 15.0f, -1, 1, 0, j.poi);
+            if (j.endAt.x != 0.0f || j.endAt.y != 0.0f)   // the receiver may stand on another continent
+                AreaOf(g_givers, j.ender, j.endAt.map, j.endAt.x, j.endAt.y, 1.0f, 15.0f, -1, 1, 0, j.poi);
+            else
+                AreaOf(g_givers, j.ender, map, x, y, 1.0f, 15.0f, -1, 1, 0, j.poi);
             return;
         }
         if (j.type == J_DUNGEON || j.type == J_PVP)   // another map: only the turn-in is drawn
@@ -1617,7 +1688,7 @@ namespace
             q.target = c.entry;
             q.count = q.type == J_BOUNTY || q.type == J_DUNGEON ? 1 : q.type == J_PVP ? Rand(5, 10) : q.type == J_KILL ? Rand(5, 9) : Rand(4, 7);
         }
-        q.endAt = q.type == J_TALK ? OriginAt(jp.pAt.map, c.x, c.y, c.z) : jp.pAt;
+        q.endAt = q.type == J_TALK ? OriginAt(c.far ? c.map : jp.pAt.map, c.x, c.y, c.z) : jp.pAt;
         if (q.title.size() > 60)
             q.title.resize(60);
         if (jp.pMixed && q.title.empty())
@@ -1710,6 +1781,22 @@ namespace
                 continue;
             if (roll <= Weight(role, t)) { type = t; break; }
             roll -= Weight(role, t);
+        }
+        // now and then, and almost surely after many tasks in one zone, a journey to another land instead
+        jp.pTravel = false;
+        if (g_cfg.travelChance || jp.zoneStreak >= g_cfg.travelAfter)
+        {
+            bool go = jp.zoneStreak >= g_cfg.travelAfter ? Rand(1, 100) <= 70 : Rand(1, 100) <= g_cfg.travelChance;
+            if (go)
+            {
+                std::vector<Choice> far = TravelChoices(p, gt->Entry);
+                if (!far.empty())
+                {
+                    type = J_TALK;
+                    kinds[J_TALK] = far;
+                    jp.pTravel = true;
+                }
+            }
         }
         jp.pMixed = type == J_KILL && kinds[J_KILL].size() >= 2 && Rand(1, 100) <= 35;
         if (jp.pMixed)   // a mixed hunt: two or three of the kinds around, all of them asked for
@@ -1963,7 +2050,24 @@ namespace
         {
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(data.id);
             if (t && (t->npcflag & UNIT_NPC_FLAG_QUESTGIVER) && !(t->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER))
-                g_givers.push_back({ data.mapid, data.posX, data.posY, data.posZ, data.id });
+                g_givers.push_back({ data.mapid, data.posX, data.posY, data.posZ, data.id, 0 });
+        }
+        {
+            // each giver's zone from the spawn table (filled by the database), for journeys into other lands
+            std::unordered_map<uint32, uint32> zoneOf;
+            if (QueryResult r = WorldDatabase.Query("SELECT `guid`, `zoneId` FROM `creature` WHERE `zoneId` <> 0"))
+                do
+                    zoneOf[r->Fetch()[0].Get<uint32>()] = r->Fetch()[1].Get<uint32>();
+                while (r->NextRow());
+            size_t i = 0;
+            for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
+            {
+                CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(data.id);
+                if (t && (t->npcflag & UNIT_NPC_FLAG_QUESTGIVER) && !(t->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER) && i < g_givers.size())
+                    g_givers[i++].zone = zoneOf[spawnId];
+            }
+            size_t known = std::count_if(g_givers.begin(), g_givers.end(), [](Spot const& s) { return s.zone != 0; });
+            LOG_INFO("server.loading", ">> Personal Journey: {} of {} quest givers have a zone for journeys.", known, g_givers.size());
         }
         g_bosses.clear();
         {
@@ -2132,6 +2236,8 @@ namespace
         g_cfg.moneyPerLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.CopperPerLevel", 40);
         g_cfg.maxTokens = sConfigMgr->GetOption<uint32>("PersonalJourney.WriterTokens", 1200);
         g_cfg.plainWording = sConfigMgr->GetOption<bool>("PersonalJourney.PlainWording", false);
+        g_cfg.travelChance = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.Travel.Chance", 10));
+        g_cfg.travelAfter = sConfigMgr->GetOption<uint32>("PersonalJourney.Travel.After", 5);
         {
             // "35,50,..." in the order talk, slay, gather, bounty, scout, dungeon, battleground
             std::stringstream list(sConfigMgr->GetOption<std::string>("PersonalJourney.Reward.ItemChance", "35,50,50,90,40,100,70"));
@@ -2330,6 +2436,8 @@ public:
         }
         JPlayer& jp = it->second;
         ++jp.finished;
+        jp.zoneStreak = player->GetZoneId() == jp.lastZone ? jp.zoneStreak + 1 : 1;
+        jp.lastZone = player->GetZoneId();
         if (jp.arcLen == 2)
             jp.arcLen = jp.arcStep = 0;   // the story is told
         else if (jp.arcLen)
