@@ -23,7 +23,7 @@ Each task offers three rewards to choose from, besides money and experience: gea
 
 The world map marks where the creatures live and where to turn the task in, as with any quest.
 
-A hunt may ask for two or three kinds of creature at once. A task may also begin a story that goes on for as long as it carries - one task or a hundred; the language model says when it has come to its end, and the last chapter pays like a bounty. Far from the one who began it, whoever is near picks it up.
+A hunt may ask for two or three kinds of creature at once. The journey is one long tale: every task gives its reason and ties into what came before, and stories follow one another, each going on for as long as it carries - one task or a hundred - until the language model ends it; the last chapter pays like a bounty. Far from the one who began a story, whoever is near picks it up. Tasks lead into neighbouring zones too, where the hero can walk and the creatures suit his level.
 
 After a message comes other work where there is any, so the journey does not turn into a postal round.
 

@@ -35,18 +35,22 @@ PersonalJourney.ShellsPerKind = 300
 
 PersonalJourney.ScanSeconds = 10
 
+#    PersonalJourney.Range.Hunt
+#    PersonalJourney.Range.Bounty
+#    PersonalJourney.Range.Visit
+#    PersonalJourney.Range.Explore
 #    PersonalJourney.GiverRange
-#    PersonalJourney.HuntDistance
-#    PersonalJourney.BountyDistance
-#        Description: How close (yards) a quest giver must stand to offer a task; how far from the hero the
-#                     creatures to slay or to gather from may live (taken from the spawn table, so a town's
-#                     quest giver can send the hero out into the fields); and how far a strong foe for a
-#                     bounty may live.
-#        Default:     40, 900, 1500
+#        Description: How far (yards) the creatures to slay or gather from, a strong foe for a bounty, the person a
+#                     message goes to and a place to scout may lie. Targets in the hero's own zone are always fine;
+#                     in another zone only where he can walk there (the navigation mesh) and its creatures suit his
+#                     level. GiverRange: how close a quest giver must stand to offer a task.
+#        Default:     1500, 2000, 2500, 2500, 40
 
+PersonalJourney.Range.Hunt = 1500
+PersonalJourney.Range.Bounty = 2000
+PersonalJourney.Range.Visit = 2500
+PersonalJourney.Range.Explore = 2500
 PersonalJourney.GiverRange = 40
-PersonalJourney.HuntDistance = 900
-PersonalJourney.BountyDistance = 1500
 
 #    PersonalJourney.BountyMinLevel
 #        Description: From this level on, a quest giver may also put a price on one strong (elite) foe nearby.
@@ -54,12 +58,10 @@ PersonalJourney.BountyDistance = 1500
 
 PersonalJourney.BountyMinLevel = 10
 
-#    PersonalJourney.ExploreDistance
 #    PersonalJourney.ExploreReach
-#        Description: How far away (yards) a place to scout may lie, and how close the hero must come to it.
-#        Default:     1500, 35
+#        Description: How close (yards) the hero must come to a place to scout it.
+#        Default:     35
 
-PersonalJourney.ExploreDistance = 1500
 PersonalJourney.ExploreReach = 35
 
 #    PersonalJourney.DungeonMinLevel
@@ -72,14 +74,15 @@ PersonalJourney.ExploreReach = 35
 PersonalJourney.DungeonMinLevel = 15
 PersonalJourney.Battlegrounds = 1
 
-#    PersonalJourney.StoryChance
-#        Description: Percent chance that a task begins a story that goes on over many tasks - as many as the story
-#                     carries, one or a hundred: the language model says when it has come to its end. Its last chapter
-#                     pays like a bounty. Near the one who began it, they tell it on; far from them, whoever is near
-#                     picks it up. A declined chapter is followed by another one of the same story.
-#        Default:     30
+#    PersonalJourney.Saga
+#        Description: Percent chance that a task begins a story when none goes on. At 100 (the default) the journey is
+#                     one long tale: stories follow one another, each going on for as long as it carries - one task or
+#                     a hundred - until the language model ends it; its last chapter pays like a bounty. Every task
+#                     gives its reason and ties into what came before. Far from the one who began a story, whoever is
+#                     near picks it up.
+#        Default:     100
 
-PersonalJourney.StoryChance = 30
+PersonalJourney.Saga = 100
 
 #    PersonalJourney.HeirloomEvery
 #    PersonalJourney.HeirloomBountyChance
@@ -93,13 +96,10 @@ PersonalJourney.HeirloomEvery = 12
 PersonalJourney.HeirloomBountyChance = 3
 
 #    PersonalJourney.VisitMinDistance
-#    PersonalJourney.VisitFarthest
-#        Description: How far away (yards) the person who receives a message may stand: at least, and at most (1200 is
-#                     about the next village; the whole of a zone is 3000 and more).
-#        Default:     120, 1200
+#        Description: How far away (yards) the person who receives a message stands at least.
+#        Default:     120
 
 PersonalJourney.VisitMinDistance = 120
-PersonalJourney.VisitFarthest = 1200
 
 #    PersonalJourney.DeclineCooldown
 #        Description: Seconds before a new task comes after one is abandoned.

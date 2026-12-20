@@ -69,18 +69,18 @@ namespace
         uint32 shellsPerType = 300;
         uint32 scanSeconds = 10;
         float offerRadius = 40.0f;
-        float huntRadius = 900.0f;
-        float bountyRadius = 1500.0f;
+        float huntRadius = 1500.0f;
+        float bountyRadius = 2000.0f;
         uint32 bountyMinLevel = 10;
-        float exploreRadius = 1500.0f;
+        float exploreRadius = 2500.0f;
         float exploreReach = 35.0f;
         uint32 dungeonMinLevel = 15;
         bool pvp = true;
-        uint32 arcChance = 30;          // percent: a new giver starts a story of several tasks
+        uint32 arcChance = 100;         // percent: a task begins a story when none goes on (100: the journey is one long story)
         uint32 heirloomEvery = 12;     // every so many finished tasks the chapter closes with an heirloom
         uint32 heirloomBountyPct = 3;
         float talkMin = 120.0f;
-        float talkMax = 1200.0f;
+        float talkMax = 2500.0f;
         uint32 declineSeconds = 60;
         uint32 offerSeconds = 900;
         uint32 moneyPerLevel = 40;
@@ -311,15 +311,24 @@ namespace
             return false;
         if (sMapMgr->GetZoneId(PHASEMASK_NORMAL, map, x, y, z) == p->GetZoneId())
             return true;
+        // corner points only, so long ways fit; a way cut short still counts when it got most of the way there
         PathGenerator path(p);
-        path.SetPathLengthLimit(std::max(200.0f, p->GetDistance2d(x, y) * 2.5f));
-        if (!path.CalculatePath(x, y, z, false) || !(path.GetPathType() & PATHFIND_NORMAL))
+        path.SetUseStraightPath(true);
+        path.SetPathLengthLimit(std::max(400.0f, p->GetDistance2d(x, y) * 3.0f));
+        float straight = p->GetDistance2d(x, y);
+        if (!path.CalculatePath(x, y, z, false) || (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORT | PATHFIND_SHORTCUT)))
             return false;
         Movement::PointsArray const& pts = path.GetPath();
+        if (pts.empty())
+            return false;
         float len = 0.0f;
         for (size_t i = 1; i < pts.size(); ++i)
             len += (pts[i] - pts[i - 1]).length();
-        return len <= p->GetDistance2d(x, y) * 2.5f + 50.0f;
+        G3D::Vector3 const& end = pts.back();
+        float left = std::sqrt((end.x - x) * (end.x - x) + (end.y - y) * (end.y - y));
+        if (path.GetPathType() & PATHFIND_NORMAL)
+            return len <= straight * 2.5f + 50.0f;
+        return left <= straight * 0.35f && len <= straight * 2.0f;   // most of the way, and no huge detour
     }
 
     // Hunting grounds come from the spawn table, not from what happens to be loaded around a town.
@@ -628,6 +637,9 @@ namespace
             s << "This task is chapter " << (jp.arcStep + 1) << " of the hero's ongoing story (the earlier quests above)"
               << (giver->GetEntry() == jp.arcGiver ? ", told by the same giver" : ", now picked up by this giver, who has heard of it")
               << ". Carry it on; end it only where it has truly come to its end.\n";
+        s << "Every task needs a reason that belongs to this place and to the hero's story: who needs it and why (the"
+             " garrison's stores run low, so the meat is wanted; the raiders took the miners' tools, so they must be driven"
+             " off). Tie it to what happened before, so the tasks read as one tale that grows.\n";
         s << "The OBJECTIVE names the target plainly (who to bring word to, what to slay or gather, where to go).\n";
         s << "The TEXT tells a little story in three to five sentences: what happened, who is affected, why it matters to"
              " the giver. The DONE line answers what the hero did and closes that story in one or two sentences.\n";
@@ -1721,18 +1733,18 @@ namespace
         g_cfg.shellsPerType = sConfigMgr->GetOption<uint32>("PersonalJourney.ShellsPerKind", 300);
         g_cfg.scanSeconds = std::max<uint32>(3, sConfigMgr->GetOption<uint32>("PersonalJourney.ScanSeconds", 10));
         g_cfg.offerRadius = sConfigMgr->GetOption<float>("PersonalJourney.GiverRange", 40.0f);
-        g_cfg.huntRadius = sConfigMgr->GetOption<float>("PersonalJourney.HuntDistance", 900.0f);
-        g_cfg.bountyRadius = sConfigMgr->GetOption<float>("PersonalJourney.BountyDistance", 1500.0f);
+        g_cfg.huntRadius = sConfigMgr->GetOption<float>("PersonalJourney.Range.Hunt", 1500.0f);
+        g_cfg.bountyRadius = sConfigMgr->GetOption<float>("PersonalJourney.Range.Bounty", 2000.0f);
         g_cfg.bountyMinLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.BountyMinLevel", 10);
-        g_cfg.exploreRadius = sConfigMgr->GetOption<float>("PersonalJourney.ExploreDistance", 1500.0f);
+        g_cfg.exploreRadius = sConfigMgr->GetOption<float>("PersonalJourney.Range.Explore", 2500.0f);
         g_cfg.exploreReach = std::max(10.0f, sConfigMgr->GetOption<float>("PersonalJourney.ExploreReach", 35.0f));
         g_cfg.dungeonMinLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.DungeonMinLevel", 15);
         g_cfg.pvp = sConfigMgr->GetOption<bool>("PersonalJourney.Battlegrounds", true);
-        g_cfg.arcChance = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.StoryChance", 30));
+        g_cfg.arcChance = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.Saga", 100));
         g_cfg.heirloomEvery = sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomEvery", 12);
         g_cfg.heirloomBountyPct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomBountyChance", 3));
         g_cfg.talkMin = sConfigMgr->GetOption<float>("PersonalJourney.VisitMinDistance", 120.0f);
-        g_cfg.talkMax = sConfigMgr->GetOption<float>("PersonalJourney.VisitFarthest", 1200.0f);
+        g_cfg.talkMax = sConfigMgr->GetOption<float>("PersonalJourney.Range.Visit", 2500.0f);
         g_cfg.declineSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.DeclineCooldown", 60);
         g_cfg.offerSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.OfferLifetime", 900);
         g_cfg.moneyPerLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.CopperPerLevel", 40);
@@ -1928,8 +1940,12 @@ public:
             jp.arcLen = jp.arcStep = 0;   // the story is told
         else if (jp.arcLen)
             ++jp.arcStep;
-        jp.story.push_back(jp.q.title + ": " + jp.q.objective);
-        while (jp.story.size() > 6)
+        {
+            CreatureTemplate const* gt = sObjectMgr->GetCreatureTemplate(jp.q.giver);
+            jp.story.push_back(jp.q.title + " (for " + (gt ? gt->Name : std::string("someone")) + " in " +
+                               AreaName(player->GetZoneId()) + "): " + jp.q.objective + " - done.");
+        }
+        while (jp.story.size() > 10)
             jp.story.pop_front();
         Release(jp, it->first);
         jp.nextTry = GameTime::GetGameTime().count() + 4;   // the next chapter follows soon, often from the same hands
