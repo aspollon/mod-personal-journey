@@ -186,7 +186,8 @@ namespace
             do
                 events.emplace_back(r->Fetch()[0].Get<uint32>(), r->Fetch()[1].Get<std::string>());
             while (r->NextRow());
-        if (events.empty() && !since)
+        bool first = !CharacterDatabase.Query("SELECT 1 FROM `character_journal` WHERE `guid` = {} LIMIT 1", guid);
+        if (events.empty() && first)
         {
             // the first page of a journey begun before the journal existed: its story so far
             if (QueryResult r = CharacterDatabase.Query("SELECT `story` FROM `character_personal_journey` WHERE `guid` = {}", guid))
