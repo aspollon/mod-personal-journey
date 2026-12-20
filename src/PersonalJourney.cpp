@@ -1502,8 +1502,11 @@ namespace
             // no stock quest: the giver offers nothing until the model has written a real one
             uint32 wait = std::min<uint32>(300, 30u << std::min<uint32>(jp.failStreak, 4));
             ++jp.failStreak;
-            LOG_INFO("module", "Personal Journey: no usable quest for {} ({}); trying again in {} s.", p->GetName(),
-                     ok ? "the answer did not fit" : "no answer", wait);
+            std::string seen = (text.find_first_not_of(" \r\n\t") == std::string::npos ? raw : text).substr(0, 400);
+            std::replace(seen.begin(), seen.end(), '\n', '|');
+            LOG_INFO("module", "Personal Journey: no usable quest for {} ({}: title '{}', {} chars of text, done {}); trying again"
+                     " in {} s. Answer: {}", p->GetName(), ok ? "the answer did not fit" : "no answer", q.title, q.text.size(),
+                     q.done.empty() ? "missing" : "ok", wait, ok ? seen : "-");
             jp.state = S_NONE;
             jp.pRetried = false;
             jp.forceGiver = jp.pGiverGuid;
