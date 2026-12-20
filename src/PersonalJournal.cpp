@@ -186,6 +186,18 @@ namespace
             do
                 events.emplace_back(r->Fetch()[0].Get<uint32>(), r->Fetch()[1].Get<std::string>());
             while (r->NextRow());
+        if (events.empty() && !since)
+        {
+            // the first page of a journey begun before the journal existed: its story so far
+            if (QueryResult r = CharacterDatabase.Query("SELECT `story` FROM `character_personal_journey` WHERE `guid` = {}", guid))
+            {
+                std::istringstream in(r->Fetch()[0].Get<std::string>());
+                for (std::string line; std::getline(in, line);)
+                    if (!line.empty())
+                        events.emplace_back(0, "Earlier: " + line);
+            }
+            std::reverse(events.begin(), events.end());   // put back in order by the reverse below
+        }
         if (events.empty())
         {
             ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journal]|r Nothing new has happened since your last entry.");
