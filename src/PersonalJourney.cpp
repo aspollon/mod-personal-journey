@@ -145,7 +145,8 @@ namespace
         // the next task, written while this one is done: for the place it is handed in
         std::shared_ptr<JPlayer> prep;
         uint32 prepGen = 0;
-        uint32 failStreak = 0;          // answers in a row that could not be used: the wait grows
+        uint32 failStreak = 0;
+        time_t takePrepAt = 0;          // handed in: the prepared task is offered on the next tick          // answers in a row that could not be used: the wait grows
         bool prepReady = false, prepOk = false;
         std::string prepText;
     };
@@ -1781,7 +1782,10 @@ namespace
         JQuest const& now = jp.q;
         CreatureTemplate const* gt = sObjectMgr->GetCreatureTemplate(now.ender);
         if (!gt || (now.endAt.x == 0.0f && now.endAt.y == 0.0f))
+        {
+            LOG_INFO("module", "Personal Journey: no hand-in place known for {}'s task; the next one is written later.", p->GetName());
             return;
+        }
         auto fut = std::make_shared<JPlayer>(jp);
         fut->prep.reset();
         ++fut->finished;
@@ -1798,7 +1802,11 @@ namespace
         fut->q = JQuest();
         g_at = now.endAt;
         if (Plan(p, *fut, gt, gt->Name, ObjectGuid::Empty).empty())
+        {
+            LOG_INFO("module", "Personal Journey: nothing to prepare for {} around {} ({}).", p->GetName(), gt->Name, AreaName(now.endAt.zone));
             return;
+        }
+        LOG_INFO("module", "Personal Journey: the next task for {} is being written for {} ({}).", p->GetName(), gt->Name, AreaName(now.endAt.zone));
         fut->q.type = fut->lastType;
         uint32 gen = ++jp.genId;
         jp.prep = fut;
@@ -1831,7 +1839,12 @@ namespace
             if (c->GetEntry() == fut->pGiver)
                 giver = c;
         if (!giver)
+        {
+            LOG_INFO("module", "Personal Journey: {} handed in away from {}; the prepared task is dropped.", p->GetName(), fut->pGiverName);
             return false;
+        }
+        LOG_INFO("module", "Personal Journey: offering {} the prepared task from {} ({}).", p->GetName(), fut->pGiverName,
+                 jp.prepReady ? "written" : "still being written");
         jp.q = JQuest();
         jp.q.type = fut->q.type;
         jp.lastType = fut->lastType;
@@ -1903,6 +1916,14 @@ namespace
             Player* p = ObjectAccessor::FindPlayerByLowGUID(guid);
             if (!p || !p->IsInWorld())
                 continue;
+            if (jp.takePrepAt && now >= jp.takePrepAt)
+            {
+                jp.takePrepAt = 0;
+                if (jp.state == S_NONE && TakePrepared(p, jp))
+                    continue;
+                jp.prep.reset();
+                jp.prepReady = false;
+            }
             if (jp.state == S_OFFERED)
             {
                 // an offer not taken lapses: after a while, or once the hero has walked on
@@ -2321,8 +2342,9 @@ public:
         Save(it->first, jp);
         jp.prep = fut;
         jp.prepReady = ready;
-        if (jp.enabled && !TakePrepared(player, jp))
-            jp.prepReady = false;
+        jp.takePrepAt = jp.enabled && fut ? GameTime::GetGameTime().count() + 1 : 0;   // after the reward window is done
+        if (!fut)
+            LOG_INFO("module", "Personal Journey: {} handed in with no task prepared.", player->GetName());
     }
 
     void OnPlayerQuestComputeXP(Player* player, Quest const* quest, uint32& xp) override
