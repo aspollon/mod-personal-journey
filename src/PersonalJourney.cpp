@@ -593,7 +593,9 @@ namespace
         }
         switch (type)
         {
-            case J_TALK: s << "The task: carry a message or news to someone in another place. Choose who:\n"; break;
+            case J_TALK: s << "The task: the quest giver asks the hero ($N) to carry a message or news to someone in another"
+                              " place. That person receives it; they are not the hero, so speak of them, not to them. Choose"
+                              " who:\n"; break;
             case J_KILL: s << (jp.pMixed ? "The task: drive off ALL of these creatures that trouble the area; the story names"
                                            " every one of them (write PICK: 1):\n"
                                          : "The task: drive off creatures that trouble the area. Choose which:\n"); break;
