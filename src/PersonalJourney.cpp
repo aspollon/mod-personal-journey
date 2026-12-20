@@ -890,8 +890,9 @@ namespace
         }
         if (primaries && !(primaries & mine))
             return false;
-        // green and better without a single stat is a collector's piece, not a reward
-        if (!stats && quality >= ITEM_QUALITY_UNCOMMON)
+        // green and better without a single stat is a collector's piece, not a reward; a plain one needs armour at
+        // least (no paper masks, no shoes that protect nothing)
+        if (!stats && (quality >= ITEM_QUALITY_UNCOMMON || (t->Class == ITEM_CLASS_ARMOR && t->Armor == 0)))
             return false;
         uint32 lvl = p->GetLevel();
         if (t->RequiredLevel > lvl || (lvl >= 6 && t->RequiredLevel + 5 < lvl) || (lvl < 6 && t->ItemLevel > lvl + 5))
