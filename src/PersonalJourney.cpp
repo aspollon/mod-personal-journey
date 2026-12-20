@@ -633,7 +633,9 @@ namespace
             s << "This task closes a long chapter of the hero's journey. The quest giver has an heirloom that has been in their"
                  " family for generations (or one their family lost, which this task brings back) and, in thanks for all the"
                  " hero has done, will hand it over when the task is done. Let the text and the DONE line tell of it.\n";
-        s << "Do not begin any line with a speaker's name or a label; the giver's own name belongs in no line.\n";
+        s << "Every line is spoken by one person in the first person, from their own point of view: they say I and me,"
+             " never their own name, and never speak of themselves as someone else. Do not begin any line with a speaker's"
+             " name or a label.\n";
         s << "Write only words the quest giver speaks: no actions or gestures (no *nods*, no 'he smiles'), and never say"
              " what the hero does, says or feels.\n";
         if (jp.arcLen && jp.arcStep == 0)
@@ -1266,6 +1268,19 @@ namespace
             for (Choice const& ch : jp.pChoices)
                 unlabel(q.done, ch.name.substr(0, ch.name.find(" <")));
         bool whole = !q.title.empty() && q.text.size() >= 60 && !q.done.empty() && !q.objective.empty();
+        if (whole)
+        {
+            // the giver speaks as himself: his own name in his lines means the model wrote them as someone else
+            std::string self = Lower(jp.pGiverName.substr(0, jp.pGiverName.find(' ')));
+            std::string low = Lower(q.text + " " + q.progress + (jp.q.type == J_TALK ? "" : " " + q.done));
+            for (size_t at = low.find(self); self.size() > 2 && at != std::string::npos; at = low.find(self, at + 1))
+                if ((at == 0 || !std::isalpha(uint8(low[at - 1]))) &&
+                    (at + self.size() == low.size() || !std::isalpha(uint8(low[at + self.size()]))))
+                {
+                    whole = false;
+                    break;
+                }
+        }
         if (whole && jp.q.type != J_PVP)
         {
             // the story must be about the targets offered: a mixed hunt names all of them, any other task at least one
@@ -1301,7 +1316,7 @@ namespace
             ObjectGuid::LowType guid = p->GetGUID().GetCounter();
             std::string again = jp.pPrompt + "Your last answer could not be used. Write all the lines, each on its own line"
                                              " and starting with its key, and nothing else - and tell of the creatures,"
-                                             " people or places listed above by their names, no others.\n";
+                                             " people or places listed above by their names, no others; each speaker says I, never their own name.\n";
             if (CoaChatBridge::Generate(again, g_cfg.maxTokens, [guid, gen](bool ok2, std::string const& t2)
                 {
                     std::lock_guard<std::mutex> lock(g_doneLock);
