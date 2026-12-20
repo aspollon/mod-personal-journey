@@ -147,8 +147,9 @@ PersonalJourney.Reward.Choices = "35,30,25,10"
 #
 #    PersonalJourney.PlainWording
 #        Description: What happens when the language model gives no usable quest, even after a second try.
-#                     0 (default): no quest is offered; the module asks again after a while (30 seconds, growing to
-#                     five minutes while the model keeps failing), the same giver first if the hero is still near.
+#                     0 (default): no quest is offered; the module asks again, the same giver first if the hero is
+#                     still near: after 10 seconds when the model answered unusably, after 30 seconds growing to five
+#                     minutes while no model answers at all.
 #                     1: the quest is offered at once with plain stock words.
 #        Default:     0
 

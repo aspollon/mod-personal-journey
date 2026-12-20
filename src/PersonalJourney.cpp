@@ -1500,8 +1500,10 @@ namespace
         if (!whole && !g_cfg.plainWording)
         {
             // no stock quest: the giver offers nothing until the model has written a real one
-            uint32 wait = std::min<uint32>(300, 30u << std::min<uint32>(jp.failStreak, 4));
-            ++jp.failStreak;
+            // an answer that did not fit is tried again soon; only a silent service gets a growing wait
+            uint32 wait = ok ? 10 : std::min<uint32>(300, 30u << std::min<uint32>(jp.failStreak, 4));
+            if (!ok)
+                ++jp.failStreak;
             std::string seen = (text.find_first_not_of(" \r\n\t") == std::string::npos ? raw : text).substr(0, 400);
             std::replace(seen.begin(), seen.end(), '\n', '|');
             LOG_INFO("module", "Personal Journey: no usable quest for {} ({}: title '{}', {} chars of text, done {}); trying again"
