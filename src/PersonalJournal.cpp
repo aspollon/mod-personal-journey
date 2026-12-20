@@ -41,7 +41,7 @@ namespace
         uint32 item = 9901001;
         uint32 maxTokens = 2500;
         uint32 maxEvents = 40;        // what one entry is written from, the newest
-        uint32 bookChars = 7500;      // what the book shows, newest entries first (all stay in the database)
+        uint32 bookChars = 7500;      // what the book shows, the newest entries that fit (all stay in the database)
     } g_jc;
 
     struct JournalDone { ObjectGuid::LowType guid; bool ok; std::string text; uint8 style; uint32 upTo; };
@@ -98,14 +98,17 @@ namespace
         return out;
     }
 
-    // The book's text: the newest entries first, as many as it holds.
+    // Read from the first page on: the oldest entry that still fits first, the newest on the last page.
     std::string BookText(Player* p)
     {
-        std::string out = "The Journal of " + std::string(p->GetName()) + "\n\n";
+        std::string head = "The Journal of " + std::string(p->GetName()) + "\n\n";
         QueryResult r = CharacterDatabase.Query("SELECT `n`, `at`, `title`, `text` FROM `character_journal` WHERE `guid` = {} "
                                                 "ORDER BY `n` DESC", p->GetGUID().GetCounter());
         if (!r)
-            return out + "The pages are still empty. Whatever happens on the road ahead can be written down here.";
+            return head + "The pages are still empty. Whatever happens on the road ahead can be written down here.";
+        std::vector<std::string> entries;   // newest first, as many as the book holds
+        size_t size = head.size();
+        bool more = false;
         do
         {
             Field* f = r->Fetch();
@@ -120,13 +123,19 @@ namespace
             std::strftime(day, sizeof(day), "%d %B %Y", &tm);
             std::string entry = "~ " + std::to_string(f[0].Get<uint32>()) + " - " + day + " ~\n" + f[2].Get<std::string>() + "\n\n" +
                                 Paragraphs(f[3].Get<std::string>()) + "\n\n";
-            if (out.size() + entry.size() > g_jc.bookChars)
+            if (size + entry.size() > g_jc.bookChars - 60)
             {
-                out += "(Older pages are kept in the back of the book.)";
+                more = true;
                 break;
             }
-            out += entry;
+            size += entry.size();
+            entries.push_back(std::move(entry));
         } while (r->NextRow());
+        std::string out = head;
+        if (more)
+            out += "(The earlier pages are bound away; the road goes on from here.)\n\n";
+        for (auto it = entries.rbegin(); it != entries.rend(); ++it)
+            out += *it;
         return out;
     }
 
@@ -136,6 +145,9 @@ namespace
         if (!g_jc.enabled || !sObjectMgr->GetItemTemplate(g_jc.item))
             return;
         Item* book = p->GetItemByEntry(g_jc.item);
+        std::string text = BookText(p);
+        if (book && !renew && book->GetText() != text)
+            renew = true;   // changed while away (an update that reorders the pages): the client still holds the old text
         if (book && renew)
         {
             // the client keeps a book's text once read: a new page needs a new book, in the old one's place
@@ -155,7 +167,7 @@ namespace
                 return;
         }
         book->SetFlag(ITEM_FIELD_FLAGS, ITEM_FLAG_MAIL_TEXT_MASK);   // read like a letter: its own text
-        book->SetText(BookText(p));
+        book->SetText(text);
         book->SetState(ITEM_CHANGED, p);
     }
 
