@@ -1226,8 +1226,9 @@ namespace
             std::string first = who.substr(0, who.find(' '));
             for (std::string const& n : { who, first })
             {
-                if (n.empty() || Lower(line).rfind(Lower(n), 0) != 0)
-                    continue;
+                if (n.empty() || Lower(line).rfind(Lower(n), 0) != 0 || line.size() <= n.size() ||
+                    (line[n.size()] != ':' && line[n.size()] != ','))
+                    continue;   // only a label: "Merrick needs help" is a sentence about him
                 size_t at = n.size();
                 while (at < line.size() && (line[at] == ':' || line[at] == ',' || line[at] == ' ' || line[at] == '-'))
                     ++at;
