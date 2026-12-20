@@ -6,6 +6,23 @@
     "addons": [
       "client/AddOns/PersonalJourney"
     ],
-    "why": "A button beside the minimap that turns the personal journey on and off."
+    "why": "A button beside the minimap that turns the personal journey on and off, the journal's pens, and the journal's book picture (one row in Item.dbc, copied from an old journal).",
+    "patch": {
+      "edits": [
+        {
+          "file": "DBFilesClient\\Item.dbc",
+          "copyRows": {
+            "match": {
+              "0": 2004
+            },
+            "set": {
+              "0": 9901001,
+              "1": 15,
+              "2": 0
+            }
+          }
+        }
+      ]
+    }
   }
 }
