@@ -111,11 +111,21 @@ namespace
     }
 
     // Every character carries the book; its text is brought up to date (the client asks for it when it is opened).
-    void Refresh(Player* p)
+    void Refresh(Player* p, bool renew = false)
     {
         if (!g_jc.enabled || !sObjectMgr->GetItemTemplate(g_jc.item))
             return;
         Item* book = p->GetItemByEntry(g_jc.item);
+        if (book && renew)
+        {
+            // the client keeps a book's text once read: a new page needs a new book, in the old one's place
+            uint8 bag = book->GetBagSlot(), slot = book->GetSlot();
+            p->DestroyItem(bag, slot, true);
+            ItemPosCountVec dest;
+            if (p->CanStoreNewItem(bag, slot, dest, g_jc.item, 1) == EQUIP_ERR_OK)
+                p->StoreNewItem(dest, g_jc.item, true);
+            book = p->GetItemByEntry(g_jc.item);
+        }
         if (!book)
         {
             if (!p->AddItem(g_jc.item, 1))
@@ -286,7 +296,7 @@ namespace
                                         d.style, JEsc(title.substr(0, 120)), JEsc(text), d.upTo);
         if (!p)
             return;
-        Refresh(p);
+        Refresh(p, true);
         ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journal]|r A new page: \"" + title + "\". Open your journal to read it.");
         JWhisper(p, "PJ\tJOURNAL\tDONE\t" + title);
     }
