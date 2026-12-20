@@ -1251,7 +1251,14 @@ namespace
                 return;
         }
         if (!whole)   // all from the plain wording, so the story hangs together
+        {
+            std::string seen = text.substr(0, 400);
+            std::replace(seen.begin(), seen.end(), '\n', '|');
+            LOG_INFO("module", "Personal Journey: plain wording for {} ({}): title '{}', {} chars of text, done {}; answer: {}",
+                     p->GetName(), ok ? "the answer did not fit" : "no answer", q.title, q.text.size(), q.done.empty() ? "missing" : "ok",
+                     ok ? seen : "-");
             q.title = q.text = q.objective = q.progress = q.done = "";
+        }
         // the choice the words are about wins over the number: models miscount, and a story about troggs must not
         // ask for guards
         {
