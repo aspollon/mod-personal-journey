@@ -550,6 +550,11 @@ namespace
             if (!tag && c != '*' && c != '`' && c != '#')
                 out += c;
         }
+        // a bare "N" is the hero's name with its $ lost
+        for (size_t i = 0; i < out.size(); ++i)
+            if (out[i] == 'N' && (i == 0 || !std::isalnum(uint8(out[i - 1]))) && out[i - (i ? 1 : 0)] != '$' &&
+                (i + 1 == out.size() || !std::isalnum(uint8(out[i + 1]))))
+                out.insert(i++, 1, '$');
         while (!out.empty() && (out[0] == ' ' || out[0] == '"'))
             out.erase(0, 1);
         while (!out.empty() && (out.back() == ' ' || out.back() == '"' || out.back() == '\r'))
@@ -1274,8 +1279,10 @@ namespace
                 {
                     while (!w.empty() && !std::isalpha(uint8(w.back())))
                         w.pop_back();
-                    if (w.size() >= 5 && w != "young" && w != "small" && w != "large" && w != "elder" &&
-                        body.find(w.substr(0, w.size() - 1)) != std::string::npos)
+                    // short words whole ("boar"), longer ones without their ending ("fanatics")
+                    if (w.size() < 4 || w == "young" || w == "small" || w == "large" || w == "elder")
+                        continue;
+                    if (body.find(w.size() >= 5 ? w.substr(0, w.size() - 1) : w) != std::string::npos)
                     {
                         ++named;
                         break;
