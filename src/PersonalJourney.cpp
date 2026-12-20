@@ -514,14 +514,23 @@ namespace
         for (char const* close : { "</thought>", "</think>", "</thinking>", "</reasoning>" })
         {
             size_t at = Lower(text).rfind(close);
-            if (at != std::string::npos)
-                text = text.substr(at + std::strlen(close));
+            if (at == std::string::npos)
+                continue;
+            // nothing after the closing tag: the answer sat inside the block
+            std::string after = text.substr(at + std::strlen(close));
+            text = after.find_first_not_of(" \r\n\t") != std::string::npos ? after : text.substr(0, at);
         }
         for (char const* open : { "<thought>", "<think>", "<thinking>", "<reasoning>" })
         {
             size_t at = Lower(text).find(open);
-            if (at != std::string::npos)
-                text = text.substr(0, at);   // an unclosed block is thinking that ran out of room
+            if (at == std::string::npos)
+                continue;
+            // an unclosed block after the answer is thinking that ran out of room; one opening the reply is only a
+            // tag (small local models put it before everything)
+            if (text.find_first_not_of(" \r\n\t") < at)
+                text = text.substr(0, at);
+            else
+                text.erase(at, std::strlen(open));
         }
         return text;
     }
@@ -1326,7 +1335,7 @@ namespace
         }
         if (!whole)   // all from the plain wording, so the story hangs together
         {
-            std::string seen = text.substr(0, 400);
+            std::string seen = (text.find_first_not_of(" \r\n\t") == std::string::npos ? raw : text).substr(0, 400);
             std::replace(seen.begin(), seen.end(), '\n', '|');
             LOG_INFO("module", "Personal Journey: plain wording for {} ({}): title '{}', {} chars of text, done {}; answer: {}",
                      p->GetName(), ok ? "the answer did not fit" : "no answer", q.title, q.text.size(), q.done.empty() ? "missing" : "ok",
