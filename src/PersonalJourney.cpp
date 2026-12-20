@@ -85,6 +85,7 @@ namespace
         uint32 offerSeconds = 900;
         uint32 moneyPerLevel = 40;
         uint32 maxTokens = 1200;
+        bool plainWording = false;      // a failed answer becomes a plain stock quest instead of waiting for a real one
         uint32 itemChance[J_TYPES] = { 35, 50, 50, 90, 40, 100, 70 };   // percent of tasks that pay in an item, by kind
         uint32 choiceOdds[4] = { 35, 30, 25, 10 };                       // one, two, three or four to choose from
     } g_cfg;
@@ -144,6 +145,7 @@ namespace
         // the next task, written while this one is done: for the place it is handed in
         std::shared_ptr<JPlayer> prep;
         uint32 prepGen = 0;
+        uint32 failStreak = 0;          // answers in a row that could not be used: the wait grows
         bool prepReady = false, prepOk = false;
         std::string prepText;
     };
@@ -1492,6 +1494,21 @@ namespace
                 }))
                 return;
         }
+        if (!whole && !g_cfg.plainWording)
+        {
+            // no stock quest: the giver offers nothing until the model has written a real one
+            uint32 wait = std::min<uint32>(300, 30u << std::min<uint32>(jp.failStreak, 4));
+            ++jp.failStreak;
+            LOG_INFO("module", "Personal Journey: no usable quest for {} ({}); trying again in {} s.", p->GetName(),
+                     ok ? "the answer did not fit" : "no answer", wait);
+            jp.state = S_NONE;
+            jp.pRetried = false;
+            jp.forceGiver = jp.pGiverGuid;
+            jp.nextTry = GameTime::GetGameTime().count() + wait;
+            return;
+        }
+        if (whole)
+            jp.failStreak = 0;
         if (!whole)   // all from the plain wording, so the story hangs together
         {
             std::string seen = (text.find_first_not_of(" \r\n\t") == std::string::npos ? raw : text).substr(0, 400);
@@ -2086,6 +2103,7 @@ namespace
         g_cfg.offerSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.OfferLifetime", 900);
         g_cfg.moneyPerLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.CopperPerLevel", 40);
         g_cfg.maxTokens = sConfigMgr->GetOption<uint32>("PersonalJourney.WriterTokens", 1200);
+        g_cfg.plainWording = sConfigMgr->GetOption<bool>("PersonalJourney.PlainWording", false);
         {
             // "35,50,..." in the order talk, slay, gather, bounty, scout, dungeon, battleground
             std::stringstream list(sConfigMgr->GetOption<std::string>("PersonalJourney.Reward.ItemChance", "35,50,50,90,40,100,70"));
