@@ -12,6 +12,9 @@
  */
 
 #include "CellImpl.h"
+#if __has_include("AscensionAccountProgress.h")
+#include "AscensionAccountProgress.h"
+#endif
 #include "Chat.h"
 #include "CoaChatBridge.h"
 #include "CommandScript.h"
@@ -84,7 +87,7 @@ namespace
         uint32 declineSeconds = 60;
         uint32 offerSeconds = 900;
         uint32 moneyPerLevel = 40;
-        uint32 maxTokens = 1200;
+        uint32 maxTokens = 2000;
         uint32 travelChance = 10;       // percent: a task sends the hero to someone in another land
         uint32 travelAfter = 5;         // tasks done in one zone before a journey is all but certain
         bool plainWording = false;      // a failed answer becomes a plain stock quest instead of waiting for a real one
@@ -1048,6 +1051,11 @@ namespace
     // An heirloom this hero can use and has none of yet; 0 when there is none left for him.
     uint32 PickHeirloom(Player* p)
     {
+#if __has_include("AscensionAccountProgress.h")
+        // CoA lets heirlooms be worn only once the account has a level-60 or prestiged character
+        if (!AscensionAccountProgress::HasLevelOrPrestige(p, 60))
+            return 0;
+#endif
         uint32 armour = ArmourKind(p);
         std::vector<uint32> fit;
         for (uint32 id : g_heirlooms)
@@ -1456,10 +1464,16 @@ namespace
         uint32 pick = 1;
         JQuest q;
         std::string text = StripThoughts(raw);
-        bool json = ok && text.find('{') != std::string::npos &&
-                    (!JsonField(text, "text").empty() || !JsonField(text, "title").empty());
+        // Gemma at times thinks aloud before the answer: the object is the one around the last "title"
+        std::string obj = text;
+        if (size_t t = text.rfind("\"title\""); t != std::string::npos)
+            if (size_t b = text.rfind('{', t); b != std::string::npos)
+                obj = text.substr(b);
+        bool json = ok && obj.find('{') != std::string::npos &&
+                    (!JsonField(obj, "text").empty() || !JsonField(obj, "title").empty());
         if (json)
         {
+            std::string const& text = obj;
             pick = uint32(std::atoi(JsonField(text, "pick").c_str()));
             q.greeting = Clean(JsonField(text, "greeting"));
             q.title = Clean(JsonField(text, "title"));
@@ -1584,7 +1598,9 @@ namespace
             uint32 wait = ok ? 10 : std::min<uint32>(300, 30u << std::min<uint32>(jp.failStreak, 4));
             if (!ok)
                 ++jp.failStreak;
-            std::string seen = (text.find_first_not_of(" \r\n\t") == std::string::npos ? raw : text).substr(0, 400);
+            std::string seen = text.find_first_not_of(" \r\n\t") == std::string::npos ? raw : text;
+            if (seen.size() > 500)   // its start and its end: thinking aloud comes first, the answer last
+                seen = seen.substr(0, 200) + " [...] " + seen.substr(seen.size() - 300);
             std::replace(seen.begin(), seen.end(), '\n', '|');
             LOG_INFO("module", "Personal Journey: no usable quest for {} ({}: title '{}', {} chars of text, done {}); trying again"
                      " in {} s. Answer: {}", p->GetName(), ok ? "the answer did not fit" : "no answer", q.title, q.text.size(),
@@ -2075,8 +2091,6 @@ namespace
                 if (t && (t->npcflag & UNIT_NPC_FLAG_QUESTGIVER) && !(t->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER) && i < g_givers.size())
                     g_givers[i++].zone = zoneOf[spawnId];
             }
-            size_t known = std::count_if(g_givers.begin(), g_givers.end(), [](Spot const& s) { return s.zone != 0; });
-            LOG_INFO("server.loading", ">> Personal Journey: {} of {} quest givers have a zone for journeys.", known, g_givers.size());
         }
         g_bosses.clear();
         {
@@ -2173,6 +2187,8 @@ namespace
             if (t.Quality == ITEM_QUALITY_HEIRLOOM && (t.Class == ITEM_CLASS_WEAPON || t.Class == ITEM_CLASS_ARMOR) && t.InventoryType)
                 g_heirlooms.push_back(id);
         g_mapArea.clear();
+        struct Rect { uint16 map; uint32 zone; float left, right, top, bottom; };
+        std::vector<Rect> rects;   // each zone's square on the world map, for givers the spawn table gives no zone
         // zone -> world map, from the server's own WorldMapArea.dbc (the core does not load it); quest_poi below fills gaps
         {
             std::string dir = sConfigMgr->GetOption<std::string>("DataDir", "./");
@@ -2191,6 +2207,10 @@ namespace
                     std::memcpy(&zone, row.data() + 8, 4);
                     if (zone)
                         g_mapArea.emplace(zone, id);
+                    float b[4];   // left (largest y), right, top (largest x), bottom
+                    std::memcpy(b, row.data() + 16, 16);
+                    if (zone && b[0] > b[1] && b[2] > b[3])
+                        rects.push_back({ uint16(map), zone, b[0], b[1], b[2], b[3] });
                 }
             }
             else
@@ -2206,6 +2226,22 @@ namespace
                 Field* f = r->Fetch();
                 g_mapArea.emplace(f[0].Get<uint32>(), f[1].Get<uint32>());   // the most common first, emplace keeps it
             } while (r->NextRow());
+        }
+        for (Spot& sp : g_givers)
+        {
+            if (sp.zone)
+                continue;
+            float best = 1e30f;
+            for (Rect const& r : rects)
+                if (r.map == sp.map && sp.y <= r.left && sp.y >= r.right && sp.x <= r.top && sp.x >= r.bottom)
+                {
+                    float area = (r.left - r.right) * (r.top - r.bottom);   // the smallest square that holds it
+                    if (area < best) { best = area; sp.zone = r.zone; }
+                }
+        }
+        {
+            size_t known = std::count_if(g_givers.begin(), g_givers.end(), [](Spot const& sp) { return sp.zone != 0; });
+            LOG_INFO("server.loading", ">> Personal Journey: {} of {} quest givers have a zone for journeys.", known, g_givers.size());
         }
         g_shellOwner.clear();
         if (QueryResult r = CharacterDatabase.Query("SELECT `guid`, `shell` FROM `character_personal_journey` WHERE `state` = 3 AND `shell` <> 0"))
@@ -2243,7 +2279,7 @@ namespace
         g_cfg.declineSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.DeclineCooldown", 60);
         g_cfg.offerSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.OfferLifetime", 900);
         g_cfg.moneyPerLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.CopperPerLevel", 40);
-        g_cfg.maxTokens = sConfigMgr->GetOption<uint32>("PersonalJourney.WriterTokens", 1200);
+        g_cfg.maxTokens = sConfigMgr->GetOption<uint32>("PersonalJourney.Writer.MaxTokens", 2000);
         g_cfg.plainWording = sConfigMgr->GetOption<bool>("PersonalJourney.PlainWording", false);
         g_cfg.travelChance = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.Travel.Chance", 10));
         g_cfg.travelAfter = sConfigMgr->GetOption<uint32>("PersonalJourney.Travel.After", 5);
