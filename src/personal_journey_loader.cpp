@@ -3,8 +3,10 @@
  */
 
 void AddSC_personal_journey();
+void AddSC_personal_journal();
 
 void Addmod_personal_journeyScripts()
 {
     AddSC_personal_journey();
+    AddSC_personal_journal();
 }

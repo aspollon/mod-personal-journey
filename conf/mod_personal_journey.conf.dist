@@ -168,3 +168,20 @@ PersonalJourney.PlainWording = 0
 
 PersonalJourney.Travel.Chance = 10
 PersonalJourney.Travel.After = 5
+
+#
+#    PersonalJourney.Journal.Enable
+#    PersonalJourney.Journal.Item
+#    PersonalJourney.Journal.MaxTokens
+#        Description: The journal. Every character carries an Adventurer's Journal (given at login, like a hearthstone,
+#                     again if it was thrown away). What happens on the road is noted - tasks finished, places reached,
+#                     growing stronger - and with the journal open the player writes the next entry: a diary page in
+#                     his own voice or a chapter of a novel about him, made by the language model from what happened
+#                     since the last entry. Entries are kept; the book shows the newest, and its text can be copied out.
+#                     Commands: .journal diary, .journal novel. Item: the journal's item entry. MaxTokens: the longest
+#                     answer for one entry.
+#        Default:     1, 9901001, 2500
+
+PersonalJourney.Journal.Enable = 1
+PersonalJourney.Journal.Item = 9901001
+PersonalJourney.Journal.MaxTokens = 2500

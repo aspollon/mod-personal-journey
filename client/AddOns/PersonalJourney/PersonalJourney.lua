@@ -127,6 +127,7 @@ ev:SetScript("OnEvent", function(_, event, prefix, msg, channel, sender)
       if t > 3 then self:SetScript("OnUpdate", nil); if on == nil then Command("sync") end end
     end)
   elseif prefix == PREFIX and sender == UnitName("player") then
+    if msg:find("^JOURNAL\t") then return end   -- Journal.lua's
     local title = msg:match("^TITLE\t(.+)$")
     if title then titles[title] = true; return end
     local name, race, sex = msg:match("^VOICE\t([^\t]+)\t(%a*)\t(%d)$")

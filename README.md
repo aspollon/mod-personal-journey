@@ -62,3 +62,7 @@ while he holds a task, and its texts and objective are written for him. Settings
 ## License
 
 GNU AGPL v3, like AzerothCore.
+
+## The journal
+
+Every character carries an Adventurer's Journal. The road is noted as it goes - tasks finished, places reached, growing stronger - and with the journal open the player writes the next entry: a diary page in the character's own voice, or a chapter of a novel about them, written by the language model from what happened since the last one. The entries are kept in the characters database; the book shows the newest of them, and a button copies the text out (for Discord and the like). Commands: `.journal diary`, `.journal novel`, or `/journal` in the add-on.
