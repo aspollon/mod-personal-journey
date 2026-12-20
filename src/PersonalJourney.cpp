@@ -1339,9 +1339,11 @@ namespace
         jp.q = q;
         jp.state = S_OFFERED;
         jp.offeredAt = GameTime::GetGameTime().count();
+        // the offer lapses when the hero walks far from the giver (not from where he stood when the words were done)
+        Creature* at = ObjectAccessor::GetCreature(*p, jp.pGiverGuid);
         jp.offerMap = p->GetMapId();
-        jp.offerX = p->GetPositionX();
-        jp.offerY = p->GetPositionY();
+        jp.offerX = at ? at->GetPositionX() : p->GetPositionX();
+        jp.offerY = at ? at->GetPositionY() : p->GetPositionY();
         jp.lastGiver = q.giver;
         Apply(p, jp.q);
         ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + jp.pGiverName + " has something to ask of you.");
