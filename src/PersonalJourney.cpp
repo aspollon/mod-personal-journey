@@ -862,6 +862,37 @@ namespace
     {
         if (t->Quality != quality || !t->InventoryType)
             return false;
+        // no shirts, tabards (the Scarlet tabard), festival wear or ammunition: nothing to fight in
+        if (t->InventoryType == INVTYPE_BODY || t->InventoryType == INVTYPE_TABARD || t->HolidayId ||
+            t->InventoryType == INVTYPE_AMMO || t->InventoryType == INVTYPE_QUIVER || t->InventoryType == INVTYPE_BAG)
+            return false;
+        // a piece with stats should carry the hero's own: no intellect for a warrior, no strength for a mage
+        uint32 mine = 0, primaries = 0;   // bits: 1 agility, 2 strength, 4 intellect
+        switch (p->getClass())
+        {
+            case CLASS_WARRIOR: mine = 1 | 2; break;
+            case CLASS_PALADIN: mine = 2 | 4; break;
+            case CLASS_HUNTER: mine = 1 | 4; break;
+            case CLASS_ROGUE: mine = 1; break;
+            case CLASS_PRIEST: case CLASS_MAGE: case CLASS_WARLOCK: mine = 4; break;
+            case CLASS_DEATH_KNIGHT: mine = 2; break;
+            case CLASS_SHAMAN: mine = 1 | 2 | 4; break;
+            default: mine = 1 | 2 | 4; break;   // druids and the realm's own classes: anything
+        }
+        bool stats = false;
+        for (uint32 i = 0; i < t->StatsCount && i < MAX_ITEM_PROTO_STATS; ++i)
+        {
+            if (t->ItemStat[i].ItemStatValue <= 0)
+                continue;
+            stats = true;
+            uint32 st = t->ItemStat[i].ItemStatType;
+            primaries |= st == ITEM_MOD_AGILITY ? 1 : st == ITEM_MOD_STRENGTH ? 2 : st == ITEM_MOD_INTELLECT ? 4 : 0;
+        }
+        if (primaries && !(primaries & mine))
+            return false;
+        // green and better without a single stat is a collector's piece, not a reward
+        if (!stats && quality >= ITEM_QUALITY_UNCOMMON)
+            return false;
         uint32 lvl = p->GetLevel();
         if (t->RequiredLevel > lvl || (lvl >= 6 && t->RequiredLevel + 5 < lvl) || (lvl < 6 && t->ItemLevel > lvl + 5))
             return false;
