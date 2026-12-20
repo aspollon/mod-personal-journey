@@ -581,7 +581,8 @@ namespace
           << ".\n";
         ChrRacesEntry const* race = sChrRacesStore.LookupEntry(p->getRace());
         ChrClassesEntry const* cls = sChrClassesStore.LookupEntry(p->getClass());
-        s << "The hero: " << p->GetName() << ", " << (race ? race->name[0] : "") << " " << (cls ? cls->name[0] : "") << ".\n";
+        s << "The hero: a " << (race ? race->name[0] : "") << " " << (cls ? cls->name[0] : "") << ". Wherever you use the hero's"
+             " name, write $N exactly (the game puts the name in); never give the hero any other name.\n";
         if (jp.story.empty())
             s << "Their story so far: this is the start of their journey.\n";
         else
@@ -624,6 +625,7 @@ namespace
             s << "This task is chapter " << (jp.arcStep + 1) << " of the hero's ongoing story (the earlier quests above)"
               << (giver->GetEntry() == jp.arcGiver ? ", told by the same giver" : ", now picked up by this giver, who has heard of it")
               << ". Carry it on; end it only where it has truly come to its end.\n";
+        s << "The OBJECTIVE names the target plainly (who to bring word to, what to slay or gather, where to go).\n";
         s << "The TEXT tells a little story in three to five sentences: what happened, who is affected, why it matters to"
              " the giver. The DONE line answers what the hero did and closes that story in one or two sentences.\n";
         s << "Make it fit the giver's role and, if there is one, continue their story. Do not think out loud, do not explain."
