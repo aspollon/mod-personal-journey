@@ -78,6 +78,26 @@ namespace
                                   p->GetGUID().GetCounter(), uint32(GameTime::GetGameTime().count()), JEsc(what.substr(0, 900)));
     }
 
+    // An entry written as one block (models forget the blank lines): a paragraph every four sentences.
+    std::string Paragraphs(std::string const& text)
+    {
+        if (text.find('\n') != std::string::npos)
+            return text;
+        std::string out;
+        uint32 sentences = 0;
+        for (size_t i = 0; i < text.size(); ++i)
+        {
+            out += text[i];
+            bool end = (text[i] == '.' || text[i] == '!' || text[i] == '?') && i + 1 < text.size() && text[i + 1] == ' ';
+            if (end && ++sentences % 4 == 0)
+            {
+                out += "\n\n";
+                ++i;   // the space after it
+            }
+        }
+        return out;
+    }
+
     // The book's text: the newest entries first, as many as it holds.
     std::string BookText(Player* p)
     {
@@ -99,7 +119,7 @@ namespace
 #endif
             std::strftime(day, sizeof(day), "%d %B %Y", &tm);
             std::string entry = "~ " + std::to_string(f[0].Get<uint32>()) + " - " + day + " ~\n" + f[2].Get<std::string>() + "\n\n" +
-                                f[3].Get<std::string>() + "\n\n";
+                                Paragraphs(f[3].Get<std::string>()) + "\n\n";
             if (out.size() + entry.size() > g_jc.bookChars)
             {
                 out += "(Older pages are kept in the back of the book.)";
@@ -239,7 +259,8 @@ namespace
             s << "The last entry ended like this: \"" << last << "\"\n";
         s << "Tell only these events, joined into one flowing account; leave out what is missing between them. You may add"
              " feelings, weather and small details of the road, but no new deeds, people or places. Keep the names as given."
-             " No game words (quest, level, experience, objective, reward, NPC, spawn). 250 to 450 words.\n"
+             " No game words (quest, level, experience, objective, reward, NPC, spawn). 250 to 450 words, in paragraphs of"
+             " three to five sentences with a blank line between them (\\n\\n in the JSON).\n"
              "Reply with one JSON object and nothing else: {\"title\": \"...\", \"text\": \"...\"}\n";
         uint32 upTo = events.back().first;
         g_jWriting.insert(guid);
