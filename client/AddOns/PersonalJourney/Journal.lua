@@ -1,7 +1,7 @@
 -- The journal: two books, the diary and the novel, each in volumes. A book reads like a letter (its text is the
 -- character's own); while one is open, two pens write the next entry (a diary page or a novel chapter), a third button
--- gives the volume a title and a fourth copies the text out, for Discord and the like. In the bags each volume shows
--- its title in the tooltip.
+-- gives the volume a title, a fourth copies the text out (for Discord and the like) and a fifth writes the newest entry
+-- again. In the bags each volume shows its title in the tooltip.
 local BOOKS = { ["Adventurer's Journal"] = 0, ["Adventurer's Novel"] = 1 }
 local STYLE = { [0] = "Diary", [1] = "Novel" }
 local PREFIX = "PJ"
@@ -9,7 +9,7 @@ local PREFIX = "PJ"
 local function Mine() return ItemTextGetItem and BOOKS[ItemTextGetItem() or ""] ~= nil end
 
 local bar = CreateFrame("Frame", "PersonalJournalBar", ItemTextFrame)
-bar:SetSize(340, 26)
+bar:SetSize(424, 26)
 bar:SetPoint("TOP", ItemTextFrame, "BOTTOM", -12, 58)
 bar:SetFrameLevel(ItemTextFrame:GetFrameLevel() + 10)
 bar:Hide()
@@ -34,8 +34,8 @@ local function Pen(style)
   SendChatMessage(".journal " .. style, "SAY")
 end
 
-local diary = Button("Diary entry", -126, function() Pen("diary") end)
-local novel = Button("Novel chapter", -42, function() Pen("novel") end)
+local diary = Button("Diary entry", -168, function() Pen("diary") end)
+local novel = Button("Novel chapter", -84, function() Pen("novel") end)
 
 -- which volume is open: the book's second line says it ("The Diary of Name, Volume 2")
 local function OpenVolume()
@@ -58,15 +58,31 @@ StaticPopupDialogs["PERSONALJOURNAL_TITLE"] = {
   end,
   EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
 }
-local titleBtn = Button("Title", 42, function()
+local titleBtn = Button("Title", 0, function()
   local style, vol = OpenVolume()
   if style then StaticPopup_Show("PERSONALJOURNAL_TITLE", nil, nil, { style = style, vol = vol }) end
 end)
 
-local copyBtn = Button("Copy text", 126, function()
+local copyBtn = Button("Copy text", 84, function()
   box:SetText(ItemTextGetText() or "")
   copy:Show()
   box:HighlightText(); box:SetFocus()
+end)
+
+-- the newest entry of this book's kind, torn out and written again from the same days
+StaticPopupDialogs["PERSONALJOURNAL_REWRITE"] = {
+  text = "Tear out the newest %s and write it again?", button1 = ACCEPT, button2 = CANCEL,
+  timeout = 0, whileDead = 1, hideOnEscape = 1,
+  OnAccept = function(self, data)
+    if writing then return end
+    writing = true
+    status:SetText("Writing ...")
+    SendChatMessage(".journal rewrite " .. data, "SAY")
+  end,
+}
+local rewriteBtn = Button("Rewrite", 168, function()
+  local style = OpenVolume()
+  if style then StaticPopup_Show("PERSONALJOURNAL_REWRITE", style == "novel" and "chapter" or "diary page", nil, style) end
 end)
 
 -- Pages instead of a scroll: each entry starts on a new page, paragraphs fill a page as far as they fit, a paragraph

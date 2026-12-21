@@ -705,6 +705,7 @@ public:
             { "novel", HandleNovel, SEC_PLAYER, Console::No },
             { "books", HandleBooks, SEC_PLAYER, Console::No },
             { "title", HandleTitle, SEC_PLAYER, Console::No },
+            { "rewrite", HandleRewrite, SEC_PLAYER, Console::No },
         };
         static ChatCommandTable root = { { "journal", journal } };
         return root;
@@ -722,6 +723,40 @@ public:
 
     static bool HandleDiary(ChatHandler* handler) { return Go(handler, 0); }
     static bool HandleNovel(ChatHandler* handler) { return Go(handler, 1); }
+
+    // .journal rewrite diary|novel: the newest entry is torn out and written again from the same days
+    static bool HandleRewrite(ChatHandler* handler, std::string style)
+    {
+        Player* p = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (!p || !g_jc.enabled)
+            return true;
+        ObjectGuid::LowType guid = p->GetGUID().GetCounter();
+        uint8 st = (style == "novel" || style == "Novel") ? 1 : 0;
+        if (g_jWriting.count(guid))
+        {
+            handler->SendSysMessage("|cffe6c35c[Journal]|r You are still writing the last entry.");
+            return true;
+        }
+        QueryResult r = CharacterDatabase.Query("SELECT MAX(`n`) FROM `character_journal` WHERE `guid` = {} AND `style` = {}", guid, st);
+        uint32 n = r ? r->Fetch()[0].Get<uint32>() : 0;
+        if (!n)
+        {
+            handler->SendSysMessage("|cffe6c35c[Journal]|r There is nothing written yet to write again.");
+            return true;
+        }
+        CharacterDatabase.DirectExecute("DELETE FROM `character_journal` WHERE `guid` = {} AND `n` = {}", guid, n);
+        for (Book b : Books(guid))
+            if (b.style == st && b.first <= n && (b.last == 0 || b.last >= n))
+            {
+                Refresh(p, b, false);
+                SaveBook(guid, b);
+            }
+        SendBooks(p);
+        handler->SendSysMessage(st == 1 ? "|cffe6c35c[Journal]|r You strike out the last chapter."
+                                        : "|cffe6c35c[Journal]|r You tear out the last page.");
+        Write(p, st);
+        return true;
+    }
 
     // the add-on asks where the books are, for their tooltips
     static bool HandleBooks(ChatHandler* handler)
