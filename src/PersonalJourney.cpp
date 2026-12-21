@@ -16,6 +16,7 @@
 #include "AscensionAccountProgress.h"
 #endif
 #include "Chat.h"
+#include "CombatAI.h"
 #include "CoaChatBridge.h"
 #include "CommandScript.h"
 #include "Config.h"
@@ -151,7 +152,8 @@ namespace
         std::string pAsk;               // ... in these words
         std::string pPrompt;            // kept for one more try when the answer comes back broken
         bool pRetried = false;
-        std::deque<uint32> recent;      // the last targets, never offered again soon          // the next task comes from this one (a talk asked for it, or a decline)
+        std::deque<uint32> recent;      // the last targets, never offered again soon
+        std::deque<uint32> recentGivers;  // who asked last (not saved)          // the next task comes from this one (a talk asked for it, or a decline)
         std::vector<Choice> pChoices;
         Origin pAt;                     // where the giver of the task being written stands
         // the next task, written while this one is done: for the place it is handed in
@@ -319,20 +321,63 @@ namespace
         }
     };
 
-    Creature* FindGiver(Player* p, uint32 avoid)
+    // Folk who may ask for help besides the usual quest givers: the innkeeper, a cook, a guard, a farmer. Not one
+    // whose window would be taken by the quest (a vendor or trainer without a gossip menu).
+    struct FolkCheck
+    {
+        Player* p; float r;
+        bool operator()(Creature* c) const
+        {
+            if (!c->IsAlive() || c->IsHostileTo(p) || c->IsInCombat() || c->IsPet() || c->IsSummon() || c->IsTotem() || c->IsTrigger() ||
+                !p->IsWithinDist(c, r))
+                return false;
+            CreatureTemplate const* t = c->GetCreatureTemplate();
+            if (!t || t->type != CREATURE_TYPE_HUMANOID || (t->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER))
+                return false;
+            uint32 f = c->GetNpcFlags();
+            return (f & (UNIT_NPC_FLAG_QUESTGIVER | UNIT_NPC_FLAG_GOSSIP)) || f == UNIT_NPC_FLAG_NONE || c->IsGuard();
+        }
+    };
+
+    // Someone near who asks: the usual quest givers and the folk around alike, by chance, the last few left out where
+    // others are there - so the tasks do not all come from the same hands.
+    Creature* FindGiver(Player* p, uint32 avoid, std::deque<uint32> const& recentGivers)
     {
         std::list<Creature*> found;
-        GiverCheck check{ p, g_cfg.offerRadius };
-        Acore::CreatureListSearcher<GiverCheck> searcher(p, found, check);
+        FolkCheck check{ p, g_cfg.offerRadius };
+        Acore::CreatureListSearcher<FolkCheck> searcher(p, found, check);
         Cell::VisitObjects(p, searcher, g_cfg.offerRadius);
-        Creature* best = nullptr;
-        float bestD = 1e9f;
+        std::vector<std::pair<Creature*, uint32>> pick;
+        uint32 total = 0;
         for (Creature* c : found)
         {
-            float d = p->GetDistance(c) + (c->GetEntry() == avoid ? 1000.0f : 0.0f);
-            if (d < bestD) { bestD = d; best = c; }
+            bool recent = c->GetEntry() == avoid || std::find(recentGivers.begin(), recentGivers.end(), c->GetEntry()) != recentGivers.end();
+            uint32 w = (c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) ? 30 : 20) / (recent ? 10 : 1);
+            w = w * 30 / std::max<uint32>(10, uint32(p->GetDistance(c)));   // the nearer, the likelier
+            pick.emplace_back(c, std::max<uint32>(1, w));
+            total += std::max<uint32>(1, w);
         }
-        return best;
+        if (!total)
+            return nullptr;
+        uint32 roll = Rand(1, total);
+        for (auto const& [c, w] : pick)
+        {
+            if (roll <= w)
+                return c;
+            roll -= w;
+        }
+        return pick.back().first;
+    }
+
+    // One of the folk asks for help: from now on he hands out and takes back tasks (his kind, until a restart, and
+    // after it for as long as a task of his is held).
+    void MakeGiver(Creature* c)
+    {
+        if (c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER))
+            return;
+        c->SetNpcFlag(UNIT_NPC_FLAG_QUESTGIVER);
+        const_cast<CreatureTemplate*>(c->GetCreatureTemplate())->npcflag |= UNIT_NPC_FLAG_QUESTGIVER;
+        g_givers.push_back({ uint16(c->GetMapId()), c->GetPositionX(), c->GetPositionY(), c->GetPositionZ(), c->GetEntry(), c->GetZoneId() });
     }
 
     // Is the land around a spot meant for the hero's level? World Journey writes each zone's levels into the creature
@@ -1390,6 +1435,8 @@ namespace
         return s;
     }
 
+    void EventRevenge(Player* p, std::string const& chose);
+
     // ---- the saga: one story that never ends -----------------------------------------------------------------
     // The model keeps a plan of the next few acts (title, goal, foe, where), never the whole road: when acts run low it
     // writes more, knowing what happened and what the hero chose. Every few acts a saga closes with a finale and the
@@ -1404,6 +1451,7 @@ namespace
         std::vector<Act> acts;         // the current act first, then the planned ones
         uint32 actNo = 1;              // the current act within the saga
         uint32 written = 0;            // tasks written in the current act
+        uint32 actLen = 0, mains = 0;  // how many tasks this act has (drawn when it begins); how many carried it so far
         std::string climaxTitle;       // the current act's climax, once written
         std::string question, optA, optB, factionA, factionB;   // a choice waiting for the hero
         bool planning = false, deciding = false;
@@ -1432,17 +1480,17 @@ namespace
         for (Act const& a : s.acts)
             acts += a.title + "\t" + a.goal + "\t" + a.foe + "\t" + a.where + "\n";
         CharacterDatabase.Execute("REPLACE INTO `character_personal_journey_saga` (`guid`, `saga_no`, `title`, `thread`, `past`, `decisions`, "
-            "`acts`, `act_no`, `written`, `climax`, `question`, `option_a`, `option_b`, `faction_a`, `faction_b`) VALUES "
-            "({}, {}, '{}', '{}', '{}', '{}', '{}', {}, {}, '{}', '{}', '{}', '{}', '{}', '{}')", guid, s.no, Esc(s.title), Esc(s.thread),
+            "`acts`, `act_no`, `written`, `climax`, `question`, `option_a`, `option_b`, `faction_a`, `faction_b`, `act_len`, `mains`) VALUES "
+            "({}, {}, '{}', '{}', '{}', '{}', '{}', {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', {}, {})", guid, s.no, Esc(s.title), Esc(s.thread),
             Esc(s.past), Esc(s.decisions), Esc(acts), s.actNo, s.written, Esc(s.climaxTitle), Esc(s.question), Esc(s.optA), Esc(s.optB),
-            Esc(s.factionA), Esc(s.factionB));
+            Esc(s.factionA), Esc(s.factionB), s.actLen, s.mains);
     }
 
     void LoadSaga(ObjectGuid::LowType guid)
     {
         Saga s;
         if (QueryResult r = CharacterDatabase.Query("SELECT `saga_no`, `title`, `thread`, `past`, `decisions`, `acts`, `act_no`, `written`, "
-                                                    "`climax`, `question`, `option_a`, `option_b`, `faction_a`, `faction_b` FROM "
+                                                    "`climax`, `question`, `option_a`, `option_b`, `faction_a`, `faction_b`, `act_len`, `mains` FROM "
                                                     "`character_personal_journey_saga` WHERE `guid` = {}", guid))
         {
             Field* f = r->Fetch();
@@ -1469,6 +1517,8 @@ namespace
             s.optB = f[11].Get<std::string>();
             s.factionA = f[12].Get<std::string>();
             s.factionB = f[13].Get<std::string>();
+            s.actLen = f[14].Get<uint32>();
+            s.mains = f[15].Get<uint32>();
         }
         g_sagas[guid] = s;
     }
@@ -1495,6 +1545,8 @@ namespace
         if (fresh)
         {
             s.actNo = 1;
+            s.actLen = 0;
+            s.mains = 0;
             s.title.clear();
             s.thread.clear();
             s.acts.clear();
@@ -1682,10 +1734,16 @@ namespace
         }
         if (s.acts.size() < 2)
             PlanSaga(p, s);   // more acts, in the background
-        uint32 n = s.written;
         if (!s.climaxTitle.empty())
             return 0;   // the climax is out; the act waits for it
-        return n + 1 >= g_sc.actTasks ? 3 : n % 2 == 1 ? 2 : 1;
+        if (!s.actLen)   // no fixed pattern: each act is a little longer or shorter
+            s.actLen = std::max<uint32>(2, g_sc.actTasks - 1 + Rand(0, 3));
+        uint32 n = s.written, left = s.actLen > n ? s.actLen - n : 0;
+        if (left <= 1)
+            return s.mains ? 3 : 1;   // the climax, once the act has been carried forward at least once
+        if (!s.mains && left == 2)
+            return 1;
+        return Rand(1, 100) <= 40 ? 1 : 2;   // errands come as they come: sometimes three before the story moves on
     }
 
     std::string SagaSection(Player* p, uint8 role)
@@ -1723,6 +1781,8 @@ namespace
             return;
         Saga& s = g_sagas[p->GetGUID().GetCounter()];
         ++s.written;
+        if (role == 1)
+            ++s.mains;
         if (role == 3)
             s.climaxTitle = title;
         SaveSaga(p->GetGUID().GetCounter(), s);
@@ -1743,6 +1803,8 @@ namespace
         CoaChatBridge::Record(p, 0, std::string(p->GetName()) + " ended the trouble of \"" + done.title + "\": " + done.goal, 6);
         ++s.actNo;
         s.written = 0;
+        s.actLen = 0;
+        s.mains = 0;
         s.climaxTitle.clear();
         if (s.actNo > g_sc.acts)
         {
@@ -1777,6 +1839,7 @@ namespace
         s.optB.clear();
         Whisper(p, "PJ\tDECIDED");
         PlanSaga(p, s);
+        EventRevenge(p, chose);
         SaveSaga(p->GetGUID().GetCounter(), s);
         return true;
     }
@@ -1793,6 +1856,8 @@ namespace
         it->second.written = it->second.written ? it->second.written - 1 : 0;
         SaveSaga(owner, it->second);
     }
+
+#include "PersonalEvents.inc"
 
     void Save(ObjectGuid::LowType guid, JPlayer const& jp)
     {
@@ -2340,7 +2405,14 @@ namespace
                     giver = c;
         }
         if (!giver)
-            giver = FindGiver(p, jp.lastGiver);   // far from them, whoever is near picks the story up
+            giver = FindGiver(p, jp.lastGiver, jp.recentGivers);   // far from them, whoever is near picks the story up
+        if (giver)
+        {
+            MakeGiver(giver);
+            jp.recentGivers.push_back(giver->GetEntry());
+            while (jp.recentGivers.size() > 4)
+                jp.recentGivers.pop_front();
+        }
         if (!giver)
         {
             jp.nextTry = now + g_cfg.scanSeconds;
@@ -2466,6 +2538,7 @@ namespace
     void Update()
     {
         SagaUpdate();
+        EventUpdate();
         std::vector<Done> done;
         {
             std::lock_guard<std::mutex> lock(g_doneLock);
@@ -2519,6 +2592,8 @@ namespace
                 jp.prep.reset();
                 jp.prepReady = false;
             }
+            if (jp.state == S_ACTIVE)
+                EventChance(p, jp);
             if (jp.state == S_OFFERED)
             {
                 // an offer not taken lapses: after a while, or once the hero has walked on
@@ -2547,6 +2622,13 @@ namespace
     void LoadWorldData()
     {
         g_givers.clear();
+        // folk who hand out a task held over a restart must still take it back
+        if (QueryResult r = CharacterDatabase.Query("SELECT DISTINCT `giver` FROM `character_personal_journey` UNION SELECT DISTINCT `ender` FROM `character_personal_journey`"))
+            do
+            {
+                if (CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(r->Fetch()[0].Get<uint32>()))
+                    const_cast<CreatureTemplate*>(t)->npcflag |= UNIT_NPC_FLAG_QUESTGIVER;
+            } while (r->NextRow());
         for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
         {
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(data.id);
@@ -2753,6 +2835,7 @@ namespace
         g_sc.actTasks = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("PersonalJourney.Saga.ActTasks", 5), 2, 15);
         g_sc.decisions = sConfigMgr->GetOption<bool>("PersonalJourney.Saga.Choices", true);
         g_sc.decisionRep = sConfigMgr->GetOption<int32>("PersonalJourney.Saga.ChoiceReputation", 250);
+        EventConfig();
         g_cfg.heirloomEvery = sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomEvery", 12);
         g_cfg.reputation = sConfigMgr->GetOption<bool>("PersonalJourney.Reputation", true);
         g_cfg.heirloomBountyPct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomBountyChance", 3));
@@ -2799,8 +2882,7 @@ namespace
         uint8 want = kind.find("hunt") != std::string::npos ? J_KILL : kind.find("gather") != std::string::npos ? J_COLLECT :
                      kind.find("deliver") != std::string::npos ? J_TALK : kind.find("scout") != std::string::npos ? J_EXPLORE :
                      kind.find("bounty") != std::string::npos ? J_BOUNTY : 255;
-        if (!giver->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER))
-            giver->SetNpcFlag(UNIT_NPC_FLAG_QUESTGIVER);   // anyone may ask for help; for now they can hand out a task
+        MakeGiver(giver);   // anyone may ask for help
         jp.prep.reset();
         jp.prepReady = false;
         jp.takePrepAt = 0;
@@ -2889,12 +2971,26 @@ class PersonalJourneyPlayer : public PlayerScript
 public:
     PersonalJourneyPlayer() : PlayerScript("PersonalJourneyPlayer", { PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LOGOUT,
         PLAYERHOOK_ON_DELETE, PLAYERHOOK_CAN_TAKE_QUEST, PLAYERHOOK_ON_PLAYER_QUEST_ACCEPT, PLAYERHOOK_ON_QUEST_ABANDON,
-        PLAYERHOOK_ON_PLAYER_COMPLETE_QUEST, PLAYERHOOK_ON_QUEST_COMPUTE_EXP }) { }
+        PLAYERHOOK_ON_PLAYER_COMPLETE_QUEST, PLAYERHOOK_ON_QUEST_COMPUTE_EXP, PLAYERHOOK_ON_CREATURE_KILL,
+        PLAYERHOOK_ON_TEXT_EMOTE }) { }
+
+    void OnPlayerCreatureKill(Player* killer, Creature* killed) override
+    {
+        if (killer && killed && !g_events.empty())
+            EventKill(killer, killed);
+    }
+
+    void OnPlayerTextEmote(Player* player, uint32 textEmote, uint32 /*emoteNum*/, ObjectGuid /*guid*/) override
+    {
+        if (textEmote == TEXT_EMOTE_DANCE && !g_events.empty())
+            EventDance(player);
+    }
 
     void OnPlayerLogin(Player* player) override
     {
         if (g_cfg.enabled && !player->GetSession()->IsBot())
         {
+            EventLogin(player);
             Load(player);
             SendState(player, g_players[player->GetGUID().GetCounter()].enabled);
         }
@@ -2961,6 +3057,16 @@ public:
 
     void OnPlayerQuestAbandon(Player* player, uint32 questId) override
     {
+        if (IsEventShell(questId))   // not interested: the event goes on without him
+        {
+            for (auto& [id, e] : g_events)
+                if (e.shell == questId)
+                {
+                    e.members.erase(player->GetGUID().GetCounter());
+                    e.rewarded.insert(player->GetGUID().GetCounter());
+                }
+            return;
+        }
         if (!IsShell(questId))
             return;
         auto it = g_players.find(player->GetGUID().GetCounter());

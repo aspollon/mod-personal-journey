@@ -96,6 +96,37 @@ PersonalJourney.Saga.ActTasks = 5
 PersonalJourney.Saga.Choices = 1
 PersonalJourney.Saga.ChoiceReputation = 250
 
+#    PersonalJourney.Events.Enable
+#    PersonalJourney.Events.Chance
+#    PersonalJourney.Events.HeroCooldown
+#    PersonalJourney.Events.ZoneCooldown
+#    PersonalJourney.Events.MaxFoes
+#    PersonalJourney.Events.Minutes
+#    PersonalJourney.Events.PeaceSeconds
+#    PersonalJourney.Events.Revenge
+#    PersonalJourney.Events.WorldBoss
+#        Description: World events. Now and then something happens where a journeying hero is, fitting his zone and his
+#                     saga: a raid on the village by the creatures around (in waves, then their leader - a dungeon's boss,
+#                     if one of that people fits), a champion of theirs abroad, a captive to free, a lost traveller, a
+#                     feast to dance at, and for heroes of level 55 and up now and then a world boss. Everyone near takes
+#                     part: the task lands in their quest log, marked on the map, with a cry on the screen. The
+#                     language model chooses what fits and writes the words. The creatures are temporary; a place won
+#                     back stays peaceful for PeaceSeconds (folk of the village walk there, the band's spawns stay away).
+#                     Only while the hero holds a task and the next one is written, so the story is never held up; never
+#                     in the capitals. Chance: percent a minute. Revenge: percent of saga choices whose foes strike back
+#                     at the hero's village. WorldBoss: percent of a max-level hero's events that may be a world boss.
+#        Default:     1, 4, 2700, 1800, 24, 25, 3600, 50, 10
+
+PersonalJourney.Events.Enable = 1
+PersonalJourney.Events.Chance = 4
+PersonalJourney.Events.HeroCooldown = 2700
+PersonalJourney.Events.ZoneCooldown = 1800
+PersonalJourney.Events.MaxFoes = 24
+PersonalJourney.Events.Minutes = 25
+PersonalJourney.Events.PeaceSeconds = 3600
+PersonalJourney.Events.Revenge = 50
+PersonalJourney.Events.WorldBoss = 10
+
 #    PersonalJourney.Saga
 #        Description: (Without Saga.Plan.) Percent chance that a task begins a story when none goes on. At 100 (the default) the journey is
 #                     one long tale: stories follow one another, each going on for as long as it carries - one task or

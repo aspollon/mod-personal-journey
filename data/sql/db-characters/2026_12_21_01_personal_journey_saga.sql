@@ -15,5 +15,7 @@ CREATE TABLE IF NOT EXISTS `character_personal_journey_saga` (
   `option_b` VARCHAR(120) NOT NULL DEFAULT '',
   `faction_a` VARCHAR(60) NOT NULL DEFAULT '',
   `faction_b` VARCHAR(60) NOT NULL DEFAULT '',
+  `act_len` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'tasks in the current act, drawn when it begins',
+  `mains` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'main tasks written in it',
   PRIMARY KEY (`guid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
