@@ -170,7 +170,7 @@ namespace
     };
 
     struct Spot { uint16 map; float x, y, z; uint32 entry; uint32 zone = 0; };
-    struct Prey { uint16 map; float x, y, z; uint32 entry; uint8 minLevel, maxLevel; bool elite; };
+    struct Prey { uint16 map; float x, y, z; uint32 entry; uint8 minLevel, maxLevel; bool elite; bool lone = false; };
 
     struct Done { ObjectGuid::LowType guid; uint32 genId; bool ok; std::string text; };
 
@@ -397,14 +397,12 @@ namespace
         return !n || sum / n <= p->GetLevel() + 3;
     }
 
-    // Can the hero get there on foot? Inside his own zone, yes. Into another zone only where the navigation mesh finds
-    // a way that is not much longer than the straight line: a mountain range or the sea between says no.
+    // Can the hero get there on foot? Only where the navigation mesh finds a way not much longer than the straight line,
+    // even inside one zone: a city's zone takes in the mountains around it.
     bool Reachable(Player* p, uint16 map, float x, float y, float z)
     {
         if (!Suits(p, map, x, y))
             return false;
-        if (sMapMgr->GetZoneId(PHASEMASK_NORMAL, map, x, y, z) == g_at.zone)
-            return true;
         if (p->GetMapId() != g_at.map)   // planned for a land across the sea: its navigation mesh is not the hero's
             return true;
         // corner points only, so long ways fit; a way cut short still counts when it got most of the way there
@@ -424,7 +422,8 @@ namespace
         float left = std::sqrt((end.x - x) * (end.x - x) + (end.y - y) * (end.y - y));
         if (path.GetPathType() & PATHFIND_NORMAL)
             return len <= straight * 2.5f + 50.0f;
-        return left <= straight * 0.35f && len <= straight * 2.0f;   // most of the way, and no huge detour
+        // most of the way, no huge detour, and not stopped at the foot of a cliff below the spot
+        return left <= straight * 0.35f && len <= straight * 2.0f && std::fabs(end.z - z) < 15.0f;
     }
 
     // Hunting grounds come from the spawn table, not from what happens to be loaded around a town.
@@ -437,7 +436,7 @@ namespace
         std::vector<Near> near;
         for (Prey const& s : g_prey)
         {
-            if (s.map != g_at.map || s.elite != elite || (!elite && g_preyCount[s.entry] < 3))
+            if (s.map != g_at.map || s.elite != elite || s.lone || (!elite && g_preyCount[s.entry] < 3))
                 continue;   // a creature that lives once or twice (a named one) is no pack to thin
             float d = Dist(s.x, s.y);
             if (d > range || d < 25.0f)
@@ -1157,6 +1156,9 @@ namespace
         for (S const& s : list)
             if (s.entry == entry && s.map == map)
             {
+                if constexpr (std::is_same_v<S, Prey>)
+                    if (s.lone)
+                        continue;
                 float d = (s.x - x) * (s.x - x) + (s.y - y) * (s.y - y);
                 if (d < bestD) { bestD = d; best = &s; }
             }
@@ -2696,6 +2698,23 @@ namespace
             ++g_preyCount[data.id];
             g_prey.push_back({ data.mapid, data.posX, data.posY, data.posZ, data.id, t->minlevel, t->maxlevel,
                                t->rank == CREATURE_ELITE_ELITE });
+        }
+        // a spawn with none of its kind nearby is a stray, often on a ledge or a mountain top: never the hunting ground
+        {
+            std::unordered_map<uint32, std::vector<size_t>> byEntry;
+            for (size_t i = 0; i < g_prey.size(); ++i)
+                byEntry[g_prey[i].entry].push_back(i);
+            for (auto const& [entry, idx] : byEntry)
+                for (size_t a : idx)
+                {
+                    Prey& pa = g_prey[a];
+                    uint32 kin = 0;
+                    for (size_t b : idx)
+                        if (b != a && g_prey[b].map == pa.map && std::fabs(g_prey[b].x - pa.x) < 60.0f &&
+                            std::fabs(g_prey[b].y - pa.y) < 60.0f && std::fabs(g_prey[b].z - pa.z) < 30.0f && ++kin >= 2)
+                            break;
+                    pa.lone = kin < 2 && !pa.elite;
+                }
         }
         g_loot.clear();
         if (QueryResult r = WorldDatabase.Query(
