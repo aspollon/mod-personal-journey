@@ -316,13 +316,20 @@
         AreaTableEntry const* zone = sAreaTableStore.LookupEntry(p->GetZoneId());
         AreaTableEntry const* area = sAreaTableStore.LookupEntry(p->GetAreaId());
         if ((zone && (zone->flags & AREA_FLAG_CAPITAL)) || (area && (area->flags & AREA_FLAG_CAPITAL)))
+        {
+            LOG_INFO("module", "Personal Journey: no event for {} - {} is a capital.", p->GetName(), zone ? zone->area_name[0] : "the zone");
             return false;   // never in the great cities
+        }
         for (auto const& [id, e] : g_events)
             if (e.zone == p->GetZoneId())
                 return false;
         uint32 shell = FreeEventShell();
         if (!shell)
+        {
+            LOG_WARN("module", "Personal Journey: no event for {} - no free event quest ({}..{}); is the events SQL in the world database?",
+                     p->GetName(), g_ec.first, g_ec.first + g_ec.shells - 1);
             return false;
+        }
         Survey s = Look(p);
         std::vector<std::string> can;
         if (!s.groups.empty() && s.townFolk)
@@ -340,6 +347,9 @@
         uint32 boss = p->GetLevel() >= 55 && foeHint.empty() && Rand(1, 100) <= g_ec.worldBoss ? WorldBossFor(p->GetLevel()) : 0;
         if (boss)
             can.push_back("worldboss");
+        LOG_INFO("module", "Personal Journey: event roll for {} in {}: {} kinds of foe, {} townsfolk, village {}; possible: {}.",
+                 p->GetName(), zone ? zone->area_name[0] : "?", s.groups.size(), s.citizens.size(), s.townFolk ? "yes" : "no",
+                 can.empty() ? std::string("nothing") : std::to_string(can.size()));
         if (can.empty())
             return false;
         if (!foeHint.empty())   // a choice's consequence: the foes come for the village
