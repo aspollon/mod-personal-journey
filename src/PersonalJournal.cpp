@@ -130,8 +130,11 @@ namespace
                                         b.item, b.first, b.last);
     }
 
-    std::string EntryText(uint32 n, uint32 at32, std::string const& title, std::string const& text)
+    // a diary page carries its date; a novel's chapter only its number, as in a printed book
+    std::string EntryText(uint32 n, uint32 at32, std::string const& title, std::string const& text, uint32 chapter = 0)
     {
+        if (chapter)
+            return "~ Chapter " + std::to_string(chapter) + " ~\n" + title + "\n\n" + Paragraphs(text) + "\n\n";
         time_t at = time_t(at32);
         char day[32] = {};
         std::tm tm{};
@@ -148,6 +151,11 @@ namespace
     std::vector<std::pair<uint32, std::string>> Entries(ObjectGuid::LowType guid, uint8 style, uint32 first, uint32 last)
     {
         std::vector<std::pair<uint32, std::string>> out;
+        uint32 chapter = 0;
+        if (style == 1)
+            if (QueryResult r = CharacterDatabase.Query("SELECT COUNT(*) FROM `character_journal` WHERE `guid` = {} AND `style` = 1 AND "
+                                                        "`n` < {}", guid, first))
+                chapter = uint32(r->Fetch()[0].Get<uint64>());
         if (QueryResult r = CharacterDatabase.Query("SELECT `n`, `at`, `title`, `text` FROM `character_journal` WHERE `guid` = {} AND "
                                                     "`style` = {} AND `n` >= {} AND `n` <= {} ORDER BY `n`", guid, style, first,
                                                     last ? last : 0xFFFFFFFFu))
@@ -155,7 +163,7 @@ namespace
             {
                 Field* f = r->Fetch();
                 out.emplace_back(f[0].Get<uint32>(), EntryText(f[0].Get<uint32>(), f[1].Get<uint32>(), f[2].Get<std::string>(),
-                                                               f[3].Get<std::string>()));
+                                                               f[3].Get<std::string>(), style == 1 ? ++chapter : 0));
             } while (r->NextRow());
         return out;
     }
