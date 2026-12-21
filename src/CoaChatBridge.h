@@ -17,6 +17,7 @@
 #include <vector>
 
 class Player;
+class Creature;
 
 namespace CoaChatBridge
 {
@@ -140,6 +141,73 @@ namespace CoaChatBridge
         if (fn)
             return fn(prompt, maxTokens, schema, std::move(done));
         return Generate(prompt, maxTokens, std::move(done));   // an older chat module: plain text
+    }
+    // ---- the world's memory (mod-ollama-chat-coa keeps it) -----------------------------------------------------
+
+    // Something the world may remember of a player, said in the third person, past tense ("Chris drove the troggs
+    // out of the mine at Kharanos for Bromos."). `npcEntry` is the creature it was done with or for (0: none); it is
+    // remembered where the player stands now. `importance` 1 (passing) to 10 (a tale told for years): it decides how
+    // far, and how fast, word of it travels.
+    using RecordFn = std::function<void(Player* p, uint32_t npcEntry, std::string const& what, uint8_t importance)>;
+    inline RecordFn& Recorder()
+    {
+        static RecordFn fn;
+        return fn;
+    }
+
+    inline void Record(Player* p, uint32_t npcEntry, std::string const& what, uint8_t importance)
+    {
+        RecordFn& fn = Recorder();
+        if (fn)
+            fn(p, npcEntry, what, importance);
+    }
+
+    // What the world remembers of a player that bears on this moment: what `npcEntry` went through with them
+    // itself, and what is told of them where they stand, as lines for a prompt ("" when nothing). `about` is what is
+    // being talked of, for the choice; at most `maxFacts` lines.
+    using RecallFn = std::function<std::string(Player* p, uint32_t npcEntry, std::string const& about, uint32_t maxFacts)>;
+    inline RecallFn& Recaller()
+    {
+        static RecallFn fn;
+        return fn;
+    }
+
+    inline std::string Recall(Player* p, uint32_t npcEntry, std::string const& about, uint32_t maxFacts)
+    {
+        RecallFn& fn = Recaller();
+        return fn ? fn(p, npcEntry, about, maxFacts) : std::string();
+    }
+
+    // Something a player lived through that a journal may note: a conversation, in a sentence ("You talked with
+    // Bromos about the troggs in the mine."). Every registered listener hears it.
+    using HappenedFn = std::function<void(Player* p, std::string const& what)>;
+    inline std::vector<HappenedFn>& Listeners()
+    {
+        static std::vector<HappenedFn> fns;
+        return fns;
+    }
+
+    inline void Happened(Player* p, std::string const& what)
+    {
+        for (auto const& fn : Listeners())
+            if (fn)
+                fn(p, what);
+    }
+
+    // A conversation turned into a request: `giver` asked the player for help. `kind` is hunt, gather, deliver,
+    // scout or bounty; `ask` what they need, in their words. The quest module writes it as a task from `giver`.
+    // False when it cannot take one now (no journey, a task already on offer ...).
+    using TaskFn = std::function<bool(Player* p, Creature* giver, std::string const& kind, std::string const& ask)>;
+    inline TaskFn& TaskTaker()
+    {
+        static TaskFn fn;
+        return fn;
+    }
+
+    inline bool OfferTask(Player* p, Creature* giver, std::string const& kind, std::string const& ask)
+    {
+        TaskFn& fn = TaskTaker();
+        return fn && fn(p, giver, kind, ask);
     }
 }
 

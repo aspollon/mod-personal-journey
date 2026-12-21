@@ -2,6 +2,8 @@
 
 A journey of your own instead of the quests everyone already knows. First release: wishes and ideas are welcome.
 
+With the world's memory of mod-ollama-chat-coa, quest givers know what the hero has done (and what is told of him), every task done is remembered and talked of, creatures you talk to may ask for help that becomes your next task, and the conversations along the road go into the journal.
+
 Installed through [AFK Realm](https://github.com/aspollon/AFK-Realm) (Manage › Modules › Manage modules), which brings mod-ollama-chat-coa along and has a setup page for it. The quests are best with a free Google AI Studio key (Ollama chat page › *Get a free Google key …*); a local model works as the last fallback, with much more varying quality.
 
 A character turns it on with `.journey on`. From then on he gets no standard quests (the bots keep theirs). Instead

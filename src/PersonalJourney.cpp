@@ -145,6 +145,8 @@ namespace
         std::string pGiverName;
         ObjectGuid pGiverGuid;
         ObjectGuid forceGiver;
+        uint8 pWant = 255;              // a conversation asked for this kind of task ...
+        std::string pAsk;               // ... in these words
         std::string pPrompt;            // kept for one more try when the answer comes back broken
         bool pRetried = false;
         std::deque<uint32> recent;      // the last targets, never offered again soon          // the next task comes from this one (a talk asked for it, or a decline)
@@ -759,6 +761,13 @@ namespace
             for (std::string const& l : jp.story)
                 s << "- " << l << "\n";
         }
+        std::string known = CoaChatBridge::Recall(p, t->Entry, jp.story.empty() ? "" : jp.story.back(), 4);
+        if (!known.empty())
+            s << "What the quest giver knows of the hero (from their own dealings, or as told around here - let it colour the"
+                 " words where it fits, as something heard if it is hearsay):\n" << known;
+        if (!jp.pAsk.empty())
+            s << "Just now, talking with the hero, the quest giver asked for help: \"" << jp.pAsk << "\". This task is that request:"
+                 " tell it as following straight from the talk.\n";
         switch (type)
         {
             case J_TALK: s << (jp.pTravel
@@ -1830,6 +1839,10 @@ namespace
             if (other)
                 kinds[jp.lastType].clear();
         }
+        if (jp.pWant < J_TYPES && !kinds[jp.pWant].empty())   // what the giver asked for in the talk
+            for (uint8 t = 0; t < J_TYPES; ++t)
+                if (t != jp.pWant)
+                    kinds[t].clear();
         uint32 total = 0;
         for (uint8 t = 0; t < J_TYPES; ++t)
             if (!kinds[t].empty())
@@ -1847,7 +1860,7 @@ namespace
         }
         // now and then, and almost surely after many tasks in one zone, a journey to another land instead
         jp.pTravel = false;
-        if (g_cfg.travelChance || jp.zoneStreak >= g_cfg.travelAfter)
+        if ((g_cfg.travelChance || jp.zoneStreak >= g_cfg.travelAfter) && jp.pWant >= J_TYPES)
         {
             bool go = jp.zoneStreak >= g_cfg.travelAfter ? Rand(1, 100) <= 70 : Rand(1, 100) <= g_cfg.travelChance;
             if (go)
@@ -1877,6 +1890,8 @@ namespace
         if (jp.pHeirloom && !PickHeirloom(p))
             jp.pHeirloom = false;   // nothing left that fits him: an ordinary chapter
         std::string prompt = BuildPrompt(p, jp, gt, giverName, type, jp.pChoices);
+        jp.pWant = 255;
+        jp.pAsk.clear();
         jp.pPrompt = prompt;
         jp.pRetried = false;
         return prompt;
@@ -2343,6 +2358,32 @@ namespace
     }
 
 
+    // A creature asked the hero for help in a conversation (mod-ollama-chat-coa): the next task is that request, from
+    // that creature, written now. Not while a task is being written, offered or done.
+    bool TakeTask(Player* p, Creature* giver, std::string const& kind, std::string const& ask)
+    {
+        if (!p || !giver || !p->GetSession() || p->GetSession()->IsBot())
+            return false;
+        auto it = g_players.find(p->GetGUID().GetCounter());
+        if (it == g_players.end() || !it->second.enabled || it->second.state != S_NONE)
+            return false;
+        JPlayer& jp = it->second;
+        uint8 want = kind.find("hunt") != std::string::npos ? J_KILL : kind.find("gather") != std::string::npos ? J_COLLECT :
+                     kind.find("deliver") != std::string::npos ? J_TALK : kind.find("scout") != std::string::npos ? J_EXPLORE :
+                     kind.find("bounty") != std::string::npos ? J_BOUNTY : 255;
+        if (!giver->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER))
+            giver->SetNpcFlag(UNIT_NPC_FLAG_QUESTGIVER);   // anyone may ask for help; for now they can hand out a task
+        jp.prep.reset();
+        jp.prepReady = false;
+        jp.takePrepAt = 0;
+        jp.forceGiver = giver->GetGUID();
+        jp.pWant = want;
+        jp.pAsk = ask.substr(0, 200);
+        LOG_INFO("module", "Personal Journey: {} asked {} for help in a talk ({}): {}", giver->GetName(), p->GetName(), kind, ask);
+        Start(p, jp);
+        return jp.state == S_PENDING;
+    }
+
     bool Journeying(Player const* p)
     {
         if (!p || !p->GetSession() || p->GetSession()->IsBot())
@@ -2359,7 +2400,11 @@ public:
                                                                      WORLDHOOK_ON_UPDATE }) { }
 
     void OnAfterConfigLoad(bool /*reload*/) override { LoadConfig(); }
-    void OnStartup() override { LoadWorldData(); }
+    void OnStartup() override
+    {
+        LoadWorldData();
+        CoaChatBridge::TaskTaker() = TakeTask;
+    }
 
     void OnUpdate(uint32 diff) override
     {
@@ -2530,6 +2575,11 @@ public:
             CreatureTemplate const* gt = sObjectMgr->GetCreatureTemplate(jp.q.giver);
             jp.story.push_back(jp.q.title + " (for " + (gt ? gt->Name : std::string("someone")) + " in " +
                                AreaName(player->GetZoneId()) + "): " + jp.q.objective + " - done.");
+            // the world remembers it, and word of the bigger deeds travels
+            static uint8 const weight[J_TYPES] = { 2, 3, 3, 5, 2, 5, 3 };
+            CoaChatBridge::Record(player, jp.q.giver, std::string(player->GetName()) + " did a task for " +
+                                  (gt ? gt->Name : std::string("someone")) + " in " + AreaName(player->GetZoneId()) + ": \"" +
+                                  jp.q.title + "\" - " + jp.q.objective, weight[jp.q.type < J_TYPES ? jp.q.type : 0]);
         }
         while (jp.story.size() > 10)
             jp.story.pop_front();

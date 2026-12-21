@@ -660,6 +660,12 @@ public:
         g_jc.item = sConfigMgr->GetOption<uint32>("PersonalJourney.Journal.Item", 9901001);
         g_jc.novelItem = sConfigMgr->GetOption<uint32>("PersonalJourney.Journal.NovelItem", 9901002);
         g_jc.maxTokens = sConfigMgr->GetOption<uint32>("PersonalJourney.Journal.MaxTokens", 2500);
+        static bool listening = false;   // conversations along the road, summed up by the chat module
+        if (!listening)
+        {
+            listening = true;
+            CoaChatBridge::Listeners().push_back([](Player* p, std::string const& what) { Note(p, what); });
+        }
     }
 
     void OnUpdate(uint32 /*diff*/) override
