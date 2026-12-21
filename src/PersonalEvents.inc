@@ -138,6 +138,32 @@
         return s;
     }
 
+    // the land's mood for the model: its climate, the season, the hour - things to build a reason on
+    std::string Mood(uint32 zone)
+    {
+        std::ostringstream o;
+        tm t = Acore::Time::TimeBreakdown(GameTime::GetGameTime().count());
+        static char const* const seasons[] = { "winter", "winter", "spring", "spring", "spring", "summer", "summer", "summer", "autumn",
+                                               "autumn", "autumn", "winter" };
+        o << "It is " << seasons[t.tm_mon % 12] << ", "
+          << (t.tm_hour < 5 || t.tm_hour >= 22 ? "deep in the night" : t.tm_hour < 8 ? "early morning" : t.tm_hour < 12 ? "morning"
+              : t.tm_hour < 17 ? "afternoon" : t.tm_hour < 20 ? "evening" : "nightfall");
+        if (WeatherData const* w = WeatherMgr::GetWeatherData(zone))
+        {
+            uint32 rain = 0, snow = 0, storm = 0;
+            for (auto const& c : w->data)
+            {
+                rain = std::max(rain, c.rainChance);
+                snow = std::max(snow, c.snowChance);
+                storm = std::max(storm, c.stormChance);
+            }
+            o << (snow >= 20 ? "; a land of snow and cold" : storm >= 20 ? "; a dry land of sand and dust storms"
+                  : rain >= 30 ? "; a wet, rainy land" : "");
+        }
+        o << ".\n";
+        return o.str();
+    }
+
     // a foe of the event; a peaceful beast called up for it is roused, or it would never come at anyone
     TempSummon* Foe(Event const& e, Map* m, uint32 entry, float x, float y, float z, uint32 seconds)
     {
@@ -339,6 +365,7 @@
         o << "You are the storyteller of a living World of Warcraft world. Something is about to happen near " << s.place << " ("
           << AreaName(p->GetZoneId()) << "), where " << p->GetName() << ", " << HeroLine(p) << ", is" << (s.townFolk ? ", by the village" : " in the wilds")
           << ". Everyone near will take part.\n";
+        o << Mood(p->GetZoneId());
         if (!s.groups.empty())
         {
             o << "Creatures that roam here:";
@@ -351,7 +378,9 @@
             o << "The hero's saga now: \"" << saga.acts.front().title << "\" - " << saga.acts.front().goal << " (foe: " << saga.acts.front().foe << ").\n";
         if (!foeHint.empty())
             o << "It is revenge: the hero has just made a choice (" << foeHint << "), and the foes strike back at the village.\n";
-        o << "What can happen here (choose one that fits the place and the story; a surprise is good):\n";
+        o << "What can happen here (choose one that fits the place and the story; a surprise is good). Give it a reason of"
+             " its own that fits this land and what you know of it - hunger after a hard winter, a storm that drove them down,"
+             " a grudge, a festival day, the saga's foe stirring them up - anything the land and the story can carry:\n";
         for (std::string const& c : can)
             o << "- " << c << (c == "raid" ? ": a band of the creatures above attacks the village in waves, and at the end their leader comes"
                              : c == "champion" ? ": a strong champion of one of the bands above has come, to be hunted down"
