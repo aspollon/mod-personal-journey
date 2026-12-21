@@ -74,8 +74,30 @@ PersonalJourney.ExploreReach = 35
 PersonalJourney.DungeonMinLevel = 15
 PersonalJourney.Battlegrounds = 1
 
+#    PersonalJourney.Saga.Plan
+#    PersonalJourney.Saga.Acts
+#    PersonalJourney.Saga.ActTasks
+#    PersonalJourney.Saga.Choices
+#    PersonalJourney.Saga.ChoiceReputation
+#        Description: The saga: one story that never ends. The language model keeps a plan of the hero's next few acts
+#                     (title, goal, foe, where) and writes more as they run low, knowing what happened and what the hero
+#                     chose - never the whole road at once. An act is ActTasks tasks: main ones that carry it, small
+#                     local errands between them, and a climax (a strong foe or a dungeon's master). After Acts acts a
+#                     saga closes with its finale and the next begins from it: an old foe returns, a choice bears fruit.
+#                     Choices: after each act's climax the hero chooses between two ways on (a window of the add-on, or
+#                     .journey choose 1 / 2); the story follows the choice, the world remembers it, and the faction
+#                     that likes it gains ChoiceReputation (the other loses half). .journey saga shows where it stands.
+#                     Plan = 0: the older loose stories (PersonalJourney.Saga below) instead.
+#        Default:     1, 6, 5, 1, 250
+
+PersonalJourney.Saga.Plan = 1
+PersonalJourney.Saga.Acts = 6
+PersonalJourney.Saga.ActTasks = 5
+PersonalJourney.Saga.Choices = 1
+PersonalJourney.Saga.ChoiceReputation = 250
+
 #    PersonalJourney.Saga
-#        Description: Percent chance that a task begins a story when none goes on. At 100 (the default) the journey is
+#        Description: (Without Saga.Plan.) Percent chance that a task begins a story when none goes on. At 100 (the default) the journey is
 #                     one long tale: stories follow one another, each going on for as long as it carries - one task or
 #                     a hundred - until the language model ends it; its last chapter pays like a bounty. Every task
 #                     gives its reason and ties into what came before. Far from the one who began a story, whoever is

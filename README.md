@@ -2,6 +2,8 @@
 
 A journey of your own instead of the quests everyone already knows. First release: wishes and ideas are welcome.
 
+Every hero lives one saga that never ends: the language model plans the next few acts ahead (a goal, a foe, a land), each act a handful of tasks - main ones, small local errands between them, and a climax - and after every act the hero makes a choice that the story, the world's memory and the factions remember. Every few acts a saga closes and the next grows out of it. `.journey saga` shows where it stands.
+
 With the world's memory of mod-ollama-chat-coa, quest givers know what the hero has done (and what is told of him), every task done is remembered and talked of, creatures you talk to may ask for help that becomes your next task, and the conversations along the road go into the journal.
 
 Installed through [AFK Realm](https://github.com/aspollon/AFK-Realm) (Manage › Modules › Manage modules), which brings mod-ollama-chat-coa along and has a setup page for it. The quests are best with a free Google AI Studio key (Ollama chat page › *Get a free Google key …*); a local model works as the last fallback, with much more varying quality.

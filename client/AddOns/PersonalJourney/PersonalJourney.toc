@@ -5,3 +5,4 @@
 ## SavedVariablesPerCharacter: PersonalJourneyDB
 PersonalJourney.lua
 Journal.lua
+Saga.lua
