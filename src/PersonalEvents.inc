@@ -25,7 +25,7 @@
         uint32 worldBoss = 10;        // percent of a max-level hero's events that may be a world boss abroad
     } g_ec;
 
-    struct Group { std::string key; std::vector<uint32> entries; uint32 count = 0; float x = 0, y = 0; uint32 faction = 0; };
+    struct Group { std::string key; std::vector<uint32> entries; uint32 count = 0; float x = 0, y = 0; uint32 faction = 0, family = 0; bool wild = false; };
 
     struct Event
     {
@@ -41,7 +41,7 @@
         uint32 waves = 0, perWave = 0, need = 0;
         std::set<ObjectGuid> mobs, folk;
         ObjectGuid leaderGuid, friendGuid;
-        bool leaderOut = false, reached = false, started = false, success = false;
+        bool leaderOut = false, reached = false, started = false, success = false, wild = false;
         time_t until = 0;
         std::set<ObjectGuid::LowType> members, rewarded;
         ObjectGuid::LowType hero = 0;
@@ -138,6 +138,18 @@
         return s;
     }
 
+    // a foe of the event; a peaceful beast called up for it is roused, or it would never come at anyone
+    TempSummon* Foe(Event const& e, Map* m, uint32 entry, float x, float y, float z, uint32 seconds)
+    {
+        TempSummon* s = Summon(m, entry, x, y, z, seconds);
+        if (s && e.wild)
+        {
+            s->SetFaction(FACTION_MONSTER);
+            s->SetReactState(REACT_AGGRESSIVE);
+        }
+        return s;
+    }
+
     // the strongest of a band that may lead it: a named elite or rare of the same people, near the hero's strength -
     // a dungeon's boss too (he keeps his loot; a hard fight earns it)
     uint32 LeaderFor(Group const& g, uint8 level)
@@ -147,8 +159,11 @@
         for (auto const& [entry, t] : *sObjectMgr->GetCreatureTemplates())
         {
             if ((t.rank != CREATURE_ELITE_ELITE && t.rank != CREATURE_ELITE_RAREELITE && t.rank != CREATURE_ELITE_RARE) ||
-                t.maxlevel + 2 < level || t.minlevel > uint32(level) + 6 || t.faction != g.faction ||
-                Lower(t.Name).find(key) == std::string::npos)
+                t.maxlevel + 2 < level || t.minlevel > uint32(level) + 6)
+                continue;
+            // a pack is led by a named beast of its kind, whatever its name; a people by one of their own
+            if (g.family ? (t.type != CREATURE_TYPE_BEAST || t.family != g.family)
+                         : (t.faction != g.faction || Lower(t.Name).find(key) == std::string::npos))
                 continue;
             if (t.maxlevel > bestLevel || (t.maxlevel == bestLevel && Rand(0, 1)))
             {
@@ -189,7 +204,8 @@
             if (!c || c->IsPet() || c->IsSummon() || c->IsTotem() || c->IsTrigger() || c->IsCritter())
                 continue;
             CreatureTemplate const* t = c->GetCreatureTemplate();
-            if (c->IsHostileTo(p))
+            bool beast = t->type == CREATURE_TYPE_BEAST;
+            if (c->IsHostileTo(p) || (beast && !c->IsFriendlyTo(p)))
             {
                 if (t->rank != CREATURE_ELITE_NORMAL || c->GetLevel() + 6 < p->GetLevel() || c->GetLevel() > p->GetLevel() + 4)
                     continue;
@@ -198,6 +214,8 @@
                 if (std::find(g.entries.begin(), g.entries.end(), c->GetEntry()) == g.entries.end())
                     g.entries.push_back(c->GetEntry());
                 g.faction = t->faction;
+                g.family = beast ? std::max<uint32>(t->family, 1) : 0;
+                g.wild = g.wild || (beast && !c->IsHostileTo(p));
                 g.x += c->GetPositionX();
                 g.y += c->GetPositionY();
                 ++g.count;
@@ -325,7 +343,7 @@
         {
             o << "Creatures that roam here:";
             for (Group const& g : s.groups)
-                o << " " << g.key << " (" << g.count << " seen);";
+                o << " " << g.key << " (" << (g.family ? "beasts, " : "") << g.count << " seen);";
             o << "\n";
         }
         Saga const& saga = g_sagas[p->GetGUID().GetCounter()];
@@ -344,7 +362,8 @@
                              : ": the folk of the village celebrate something - a feast, a wedding, a harvest - and the passers-by are"
                                " asked to dance with them") << "\n";
         o << "Reply with one JSON object: type (one of the above), foe (for raid, champion, rescue: the name of one band from the"
-             " list, exactly), alert (what everyone sees flash on the screen: at most eight words, like a herald's cry), title"
+             " list, exactly; beasts are a pack, a nest or a brood, their leader a great one of their kind, and a captive of theirs"
+             " is someone trapped or cornered by them), alert (what everyone sees flash on the screen: at most eight words, like a herald's cry), title"
              " (a quest title), text (two or three sentences: what is happening and why, in the voice of the world, no game terms),"
              " objective (one short line: what to do), done (one or two sentences when it is over, as the folk would say it).";
         e.until = GameTime::GetGameTime().count() + 120;   // the words must come back within two minutes
@@ -452,6 +471,7 @@
         {
             e.foes = band->entries;
             e.foeName = band->key;
+            e.wild = band->wild;
             // they come from where they live, stopping short of the village
             float dx = band->x - e.cx, dy = band->y - e.cy, d = std::max(1.0f, std::hypot(dx, dy));
             float out = kind == E_RAID ? 70.0f : std::min(d, 120.0f);
@@ -495,7 +515,7 @@
             {
                 e.need = 0;
                 uint32 lead = e.leader ? e.leader : e.foes.front();
-                if (TempSummon* c = Summon(m, lead, e.sx, e.sy, e.sz, seconds))
+                if (TempSummon* c = Foe(e, m, lead, e.sx, e.sy, e.sz, seconds))
                 {
                     if (!e.leader)   // no named one of their own: the strongest of them, grown fearsome
                     {
@@ -510,7 +530,7 @@
                     c->GetMotionMaster()->MoveRandom(8.0f);
                 }
                 for (int i = 0; i < 2; ++i)
-                    if (TempSummon* c = Summon(m, e.foes[Rand(0, e.foes.size() - 1)], e.sx + Rand(0, 8) - 4.0f, e.sy + Rand(0, 8) - 4.0f, e.sz, seconds))
+                    if (TempSummon* c = Foe(e, m, e.foes[Rand(0, e.foes.size() - 1)], e.sx + Rand(0, 8) - 4.0f, e.sy + Rand(0, 8) - 4.0f, e.sz, seconds))
                         e.mobs.insert(c->GetGUID());
                 break;
             }
@@ -538,7 +558,7 @@
                     e.friendGuid = c->GetGUID();
                 }
                 for (int i = 0; i < 4; ++i)
-                    if (TempSummon* c = Summon(m, e.foes[Rand(0, e.foes.size() - 1)], e.sx + std::cos(i * 1.57f) * 6.0f, e.sy + std::sin(i * 1.57f) * 6.0f, e.sz, seconds))
+                    if (TempSummon* c = Foe(e, m, e.foes[Rand(0, e.foes.size() - 1)], e.sx + std::cos(i * 1.57f) * 6.0f, e.sy + std::sin(i * 1.57f) * 6.0f, e.sz, seconds))
                         e.mobs.insert(c->GetGUID());
                 break;
             }
@@ -722,7 +742,7 @@
                 {
                     --e.waves;
                     for (uint32 i = 0; i < e.perWave; ++i)
-                        if (TempSummon* c = Summon(m, e.foes[Rand(0, e.foes.size() - 1)], e.sx + Rand(0, 12) - 6.0f, e.sy + Rand(0, 12) - 6.0f, e.sz, g_ec.minutes * 60))
+                        if (TempSummon* c = Foe(e, m, e.foes[Rand(0, e.foes.size() - 1)], e.sx + Rand(0, 12) - 6.0f, e.sy + Rand(0, 12) - 6.0f, e.sz, g_ec.minutes * 60))
                         {
                             c->SetHomePosition(e.cx, e.cy, e.cz, 0.0f);
                             c->GetMotionMaster()->MovePoint(0, e.cx + Rand(0, 10) - 5.0f, e.cy + Rand(0, 10) - 5.0f, e.cz);
@@ -732,7 +752,7 @@
                 else if (!alive && !e.waves && !e.leaderOut)
                 {
                     uint32 lead = e.leader ? e.leader : e.foes.front();
-                    if (TempSummon* c = Summon(m, lead, e.sx, e.sy, e.sz, g_ec.minutes * 60))
+                    if (TempSummon* c = Foe(e, m, lead, e.sx, e.sy, e.sz, g_ec.minutes * 60))
                     {
                         if (!e.leader)
                         {
