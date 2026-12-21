@@ -877,7 +877,8 @@ namespace
         // no sample reasons here: the model copies whatever concrete example it is given into every quest
         s << "Every task needs a reason of its own that belongs to this place, this giver and these targets: who needs it"
              " done and why. Tie it to what happened before, so the tasks read as one tale that grows.\n";
-        s << "The OBJECTIVE names the target plainly (who to bring word to, what to slay or gather, where to go).\n";
+        s << "The OBJECTIVE names the target plainly (who to bring word to, what to slay or gather, where to go). Never say how"
+             " many anywhere: the game decides the number and shows it.\n";
         s << "The TEXT tells a little story in three to five sentences: what happened, who is affected, why it matters to"
              " the giver. The DONE line answers what the hero did and closes that story in one or two sentences.\n";
         s << "The GREETING is the first thing the giver calls out to catch the hero's eye as they pass: one short,"
@@ -1145,6 +1146,42 @@ namespace
             fit.push_back(id);
         }
         return fit.empty() ? 0 : fit[Rand(0, uint32(fit.size()) - 1)];
+    }
+
+    // the first number in a line ("10", "ten", "a dozen") becomes the real count, or goes when there is none to give
+    std::string Recount(std::string line, uint32 count)
+    {
+        static char const* const words[] = { "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+                                             "twelve", "fifteen", "twenty", "a dozen", "dozen", "a score of" };
+        std::string low = Lower(line);
+        size_t at = std::string::npos, len = 0;
+        for (size_t i = 0; i < low.size(); ++i)
+            if (std::isdigit((unsigned char)low[i]) && (i == 0 || !std::isalnum((unsigned char)low[i - 1])))
+            {
+                size_t j = i;
+                while (j < low.size() && std::isdigit((unsigned char)low[j]))
+                    ++j;
+                at = i, len = j - i;
+                break;
+            }
+        for (char const* w : words)
+        {
+            size_t n = std::strlen(w);
+            for (size_t i = low.find(w); i != std::string::npos && i < at; i = low.find(w, i + 1))
+                if ((i == 0 || !std::isalpha((unsigned char)low[i - 1])) &&
+                    (i + n >= low.size() || !std::isalpha((unsigned char)low[i + n])))
+                {
+                    at = i, len = n;
+                    break;
+                }
+        }
+        if (at == std::string::npos)
+            return line;
+        if (count)
+            return line.replace(at, len, std::to_string(count));
+        if (at + len < line.size() && line[at + len] == ' ')
+            ++len;
+        return line.erase(at, len);
     }
 
     // ---- the map ----------------------------------------------------------------------------------------------
@@ -2253,6 +2290,9 @@ namespace
             q.target = c.entry;
             q.count = q.type == J_BOUNTY || q.type == J_DUNGEON ? 1 : q.type == J_PVP ? Rand(5, 10) : q.type == J_KILL ? Rand(5, 9) : Rand(4, 7);
         }
+        // a number the words made up must not quarrel with the count the game shows
+        if (q.type == J_KILL || q.type == J_COLLECT || q.type == J_PVP)
+            q.objective = Recount(q.objective, jp.pMixed ? 0 : q.count);   // the story text may speak of "two days"
         q.endAt = q.type == J_TALK ? OriginAt(c.far ? c.map : jp.pAt.map, c.x, c.y, c.z) : jp.pAt;
         if (q.title.size() > 60)
             q.title.resize(60);
