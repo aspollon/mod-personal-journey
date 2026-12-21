@@ -178,6 +178,21 @@ namespace CoaChatBridge
         return fn ? fn(p, npcEntry, about, maxFacts) : std::string();
     }
 
+    // Who a player says they are, from their roleplay sheet (name, title, home, manner, past), as one line for a
+    // prompt; "" without a sheet.
+    using SheetFn = std::function<std::string(Player* p)>;
+    inline SheetFn& Sheeter()
+    {
+        static SheetFn fn;
+        return fn;
+    }
+
+    inline std::string Sheet(Player* p)
+    {
+        SheetFn& fn = Sheeter();
+        return fn && p ? fn(p) : std::string();
+    }
+
     // Something a player lived through that a journal may note: a conversation, in a sentence ("You talked with
     // Bromos about the troggs in the mine."). Every registered listener hears it.
     using HappenedFn = std::function<void(Player* p, std::string const& what)>;

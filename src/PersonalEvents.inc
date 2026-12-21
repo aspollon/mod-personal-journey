@@ -365,6 +365,7 @@
         o << "You are the storyteller of a living World of Warcraft world. Something is about to happen near " << s.place << " ("
           << AreaName(p->GetZoneId()) << "), where " << p->GetName() << ", " << HeroLine(p) << ", is" << (s.townFolk ? ", by the village" : " in the wilds")
           << ". Everyone near will take part.\n";
+        o << SheetLine(p);
         o << Mood(p->GetZoneId());
         if (!s.groups.empty())
         {
@@ -379,8 +380,7 @@
         if (!foeHint.empty())
             o << "It is revenge: the hero has just made a choice (" << foeHint << "), and the foes strike back at the village.\n";
         o << "What can happen here (choose one that fits the place and the story; a surprise is good). Give it a reason of"
-             " its own that fits this land and what you know of it - hunger after a hard winter, a storm that drove them down,"
-             " a grudge, a festival day, the saga's foe stirring them up - anything the land and the story can carry:\n";
+             " its own that fits this land, the season and the story; invent one freely:\n";
         for (std::string const& c : can)
             o << "- " << c << (c == "raid" ? ": a band of the creatures above attacks the village in waves, and at the end their leader comes"
                              : c == "champion" ? ": a strong champion of one of the bands above has come, to be hunted down"

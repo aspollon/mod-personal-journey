@@ -792,6 +792,14 @@ namespace
     std::string SagaSection(Player* p, uint8 role);
     bool SagaOn();
 
+    // the player's own roleplay sheet: who they say they are; the world may know of it, it is not to be retold
+    std::string SheetLine(Player* p)
+    {
+        std::string sheet = CoaChatBridge::Sheet(p);
+        return sheet.empty() ? std::string() : "Who the hero is, in their own words (let it shape what fits them - their past, their"
+                                               " people, what they care about - without retelling it):" + sheet + "\n";
+    }
+
     std::string BuildPrompt(Player* p, JPlayer const& jp, CreatureTemplate const* t, std::string const& giverName, uint8 type,
                             std::vector<Choice> const& choices)
     {
@@ -805,6 +813,7 @@ namespace
         ChrClassesEntry const* cls = sChrClassesStore.LookupEntry(p->getClass());
         s << "The hero: a " << (race ? race->name[0] : "") << " " << (cls ? cls->name[0] : "") << ". Wherever you use the hero's"
              " name, write $N exactly (the game puts the name in); never give the hero any other name.\n";
+        s << SheetLine(p);
         if (jp.story.empty())
             s << "Their story so far: this is the start of their journey.\n";
         else
@@ -1563,7 +1572,7 @@ namespace
             want = 3;
         std::ostringstream o;
         o << "You are the storyteller of an endless tale in World of Warcraft (Conquest of Azeroth). It follows one hero: "
-          << HeroLine(p) << ". Wherever you speak of the hero, write $N.\n";
+          << HeroLine(p) << ". Wherever you speak of the hero, write $N.\n" << SheetLine(p);
         if (!s.past.empty())
             o << "What has gone before:\n" << Tail(s.past, 1500) << "\n";
         if (!s.decisions.empty())
