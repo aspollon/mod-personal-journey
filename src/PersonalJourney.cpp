@@ -81,6 +81,7 @@ namespace
         bool pvp = true;
         uint32 arcChance = 100;         // percent: a task begins a story when none goes on (100: the journey is one long story)
         uint32 heirloomEvery = 12;     // every so many finished tasks the chapter closes with an heirloom
+        bool reputation = true;        // the giver's faction gains standing, as with the game's own quests
         uint32 heirloomBountyPct = 3;
         float talkMin = 120.0f;
         float talkMax = 2500.0f;
@@ -1239,6 +1240,42 @@ namespace
                    (gender == GENDER_FEMALE ? "3" : "2"));
     }
 
+    // The faction a creature works for, when it is one with standing (Ironforge, Stormwind, the Argent Dawn ...).
+    uint32 RepFaction(uint32 entry)
+    {
+        CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(entry);
+        FactionTemplateEntry const* ft = t ? sFactionTemplateStore.LookupEntry(t->faction) : nullptr;
+        FactionEntry const* f = ft ? sFactionStore.LookupEntry(ft->faction) : nullptr;
+        return f && f->reputationListID >= 0 ? f->ID : 0;
+    }
+
+    // Standing as the game's own quests give it (QuestFactionReward: 3 = 75, 4 = 150, 5 = 250, 6 = 350).
+    void SetReputation(Quest* m, JQuest const& j)
+    {
+        for (uint32 i = 0; i < QUEST_REPUTATIONS_COUNT; ++i)
+        {
+            m->RewardFactionId[i] = 0;
+            m->RewardFactionValueId[i] = 0;
+            m->RewardFactionValueIdOverride[i] = 0;
+        }
+        if (!g_cfg.reputation)
+            return;
+        uint32 f = RepFaction(j.giver);
+        uint32 other = j.ender != j.giver ? RepFaction(j.ender) : 0;
+        if (!f)
+            std::swap(f, other);
+        if (!f)
+            return;
+        int32 step = j.type == J_TALK || j.type == J_EXPLORE ? 4 : j.type == J_BOUNTY || j.type == J_DUNGEON ? 6 : 5;
+        m->RewardFactionId[0] = f;
+        m->RewardFactionValueId[0] = step;
+        if (other && other != f)   // a message carried to another people: they think well of the bearer too
+        {
+            m->RewardFactionId[1] = other;
+            m->RewardFactionValueId[1] = step - 1;
+        }
+    }
+
     // Writes the character's quest into his shell and tells his client. World thread.
     void Apply(Player* p, JQuest& j)
     {
@@ -1258,6 +1295,7 @@ namespace
                 item == 4544 || item == 4601 || item == 8950 ? 5 : (sObjectMgr->GetItemTemplate(item)->Class == ITEM_CLASS_CONSUMABLE ? 3 : 1))) : 0;
         }
         m->*ChoiceCountOf(ChoiceCountTag()) = offered;
+        SetReputation(m, j);
         for (uint32 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)   // a shell may last have held a mixed hunt
         {
             m->RequiredNpcOrGo[i] = 0;
@@ -2273,6 +2311,7 @@ namespace
         g_cfg.pvp = sConfigMgr->GetOption<bool>("PersonalJourney.Battlegrounds", true);
         g_cfg.arcChance = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.Saga", 100));
         g_cfg.heirloomEvery = sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomEvery", 12);
+        g_cfg.reputation = sConfigMgr->GetOption<bool>("PersonalJourney.Reputation", true);
         g_cfg.heirloomBountyPct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomBountyChance", 3));
         g_cfg.talkMin = sConfigMgr->GetOption<float>("PersonalJourney.VisitMinDistance", 120.0f);
         g_cfg.talkMax = sConfigMgr->GetOption<float>("PersonalJourney.Range.Visit", 2500.0f);

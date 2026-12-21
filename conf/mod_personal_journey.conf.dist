@@ -95,6 +95,16 @@ PersonalJourney.Saga = 100
 PersonalJourney.HeirloomEvery = 12
 PersonalJourney.HeirloomBountyChance = 3
 
+#
+#    PersonalJourney.Reputation
+#        Description: Tasks raise standing with the quest giver's faction (Ironforge, Stormwind, the Argent Dawn ...),
+#                     as the game's own quests do: 150 for a message or a place to scout, 250 for a hunt or gathering,
+#                     350 for a bounty or a dungeon, before racial bonuses. A message carried to someone of another
+#                     faction pleases them a step less. Givers without a faction of standing give none.
+#        Default:     1
+
+PersonalJourney.Reputation = 1
+
 #    PersonalJourney.VisitMinDistance
 #        Description: How far away (yards) the person who receives a message stands at least.
 #        Default:     120
