@@ -486,23 +486,35 @@ namespace
         }
         std::string name = p->GetName();
         std::ostringstream s;
-        s << "You write for the personal journal of " << name << ", a " << (p->getGender() == GENDER_FEMALE ? "female " : "male ")
-          << RaceWord(p->getRace()) << " " << ClassWord(p->getClass()) << " of World of Warcraft.\n";
+        std::string const who = std::string(p->getGender() == GENDER_FEMALE ? "female " : "male ") + RaceWord(p->getRace()) + " " +
+                                ClassWord(p->getClass());
+        std::string const sheet = CoaChatBridge::Sheet(p);
         if (style == 1)
-            s << "Write the next chapter of a novel about " << name << ": third person, past tense, vivid but plain prose,"
-                 " with a chapter title.\n";
+            s << "You are a fantasy novelist writing the next chapter of a novel about " << name << ", a " << who
+              << " of World of Warcraft.\n"
+                 "Write it as a novel, not as a report: third person (" << name << ", " << (p->getGender() == GENDER_FEMALE ? "she" : "he")
+              << "), past tense, never \"I\" and never \"today\". Build one or two scenes the reader can see and hear: where "
+              << name << " stands, the light and the cold, what is done step by step, and people who speak in their own words, in"
+                 " quotation marks. Show feelings through deeds and looks instead of naming them. Give the chapter an evocative"
+                 " title and end it on an image or a turn that pulls the reader on.\n";
         else
-            s << "Write " << name << "'s diary entry: first person, past tense, as " << name << " would write it at the end of"
-                 " the day, in their own voice. Begin with \"Today\" or a few words about the day.\n";
+            s << "You are " << name << ", a " << who << " of World of Warcraft, writing in your own diary at the end of the day.\n"
+                 "Write it as a diary, not as a story: first person, your own private voice, plain and personal, as you would"
+                 " scribble it by candlelight. Say what you did briefly, and spend the words on what you think of it: what"
+                 " worried or amused you, what you think of the people you met, what aches, what you hope for tomorrow. Short"
+                 " sentences and an aside or two are fine; no dialogue scenes. The title is a few plain words about the day.\n";
+        if (!sheet.empty())
+            s << "Who " << name << " is, in their own words (let it colour the voice, do not retell it):" << sheet << "\n";
         s << "What happened since the last entry, in order:\n";
         for (auto const& [id, what] : events)
             s << "- " << what << "\n";
         if (!last.empty())
-            s << "The last entry ended like this: \"" << last << "\"\n";
-        s << "Tell only these events, joined into one flowing account; leave out what is missing between them. You may add"
-             " feelings, weather and small details of the road, but no new deeds, people or places. Keep the names as given."
-             " No game words (quest, level, experience, objective, reward, NPC, spawn). 250 to 450 words, in paragraphs of"
-             " three to five sentences with a blank line between them (\\n\\n in the JSON).\n"
+            s << (style == 1 ? "The last chapter ended like this: \"" : "The last diary entry ended like this: \"") << last << "\"\n";
+        s << "Tell only these events; leave out what is missing between them. You may add feelings, weather and small details"
+             " of the road, but no new deeds, people or places. Keep the names as given. No game words (quest, level,"
+             " experience, objective, reward, NPC, spawn). "
+          << (style == 1 ? "350 to 550 words" : "150 to 300 words")
+          << ", in paragraphs with a blank line between them (\\n\\n in the JSON).\n"
              "Reply with one JSON object and nothing else: {\"title\": \"...\", \"text\": \"...\"}\n";
         uint32 upTo = events.back().first;
         g_jWriting.insert(guid);
