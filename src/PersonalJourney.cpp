@@ -408,7 +408,7 @@ namespace
         // corner points only, so long ways fit; a way cut short still counts when it got most of the way there
         PathGenerator path(p);
         path.SetUseStraightPath(true);
-        path.SetPathLengthLimit(std::max(400.0f, Dist(x, y) * 3.0f));
+        path.SetPathLengthLimit(std::max(800.0f, Dist(x, y) * 3.0f));
         float straight = Dist(x, y);
         if (!path.CalculatePath(g_at.x, g_at.y, g_at.z, x, y, z, false) || (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORT | PATHFIND_SHORTCUT)))
             return false;
@@ -420,10 +420,11 @@ namespace
             len += (pts[i] - pts[i - 1]).length();
         G3D::Vector3 const& end = pts.back();
         float left = std::sqrt((end.x - x) * (end.x - x) + (end.y - y) * (end.y - y));
+        // the way out of a city through its gate is long; a mountain range or the sea finds no way at all
         if (path.GetPathType() & PATHFIND_NORMAL)
-            return len <= straight * 2.5f + 50.0f;
+            return len <= straight * 2.5f + 400.0f;
         // most of the way, no huge detour, and not stopped at the foot of a cliff below the spot
-        return left <= straight * 0.35f && len <= straight * 2.0f && std::fabs(end.z - z) < 15.0f;
+        return left <= straight * 0.35f && len <= straight * 2.0f + 400.0f && std::fabs(end.z - z) < 15.0f;
     }
 
     // Hunting grounds come from the spawn table, not from what happens to be loaded around a town.
@@ -2346,6 +2347,9 @@ namespace
         for (uint8 t = 0; t < J_TYPES; ++t)
             if (!kinds[t].empty())
                 total += Weight(role, t);
+        LOG_INFO("module", "Personal Journey: {} at {} - talk {}, hunt {}, gather {}, bounty {}, explore {}, dungeon {}, battleground {} "
+                 "(found {} hunting grounds, last kind {})", p->GetName(), giverName, kinds[0].size(), kinds[1].size(), kinds[2].size(),
+                 kinds[3].size(), kinds[4].size(), kinds[5].size(), kinds[6].size(), prey.size(), uint32(jp.lastType));
         if (!total)
             return "";
         uint32 roll = Rand(1, total);
