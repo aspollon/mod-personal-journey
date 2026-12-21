@@ -2634,6 +2634,12 @@ namespace
 
     void LoadWorldData()
     {
+        // spawns that only stand during a world event (Scourge Invasion, Hallow's End...): mostly not there to be found
+        std::unordered_set<uint32> seasonal;
+        if (QueryResult r = WorldDatabase.Query("SELECT `guid` FROM `game_event_creature` WHERE `eventEntry` > 0"))
+            do
+                seasonal.insert(r->Fetch()[0].Get<uint32>());
+            while (r->NextRow());
         g_givers.clear();
         // folk who hand out a task held over a restart must still take it back
         if (QueryResult r = CharacterDatabase.Query("SELECT DISTINCT `giver` FROM `character_personal_journey` UNION SELECT DISTINCT `ender` FROM `character_personal_journey`"))
@@ -2645,7 +2651,8 @@ namespace
         for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
         {
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(data.id);
-            if (t && (t->npcflag & UNIT_NPC_FLAG_QUESTGIVER) && !(t->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER))
+            if (t && (t->npcflag & UNIT_NPC_FLAG_QUESTGIVER) && !(t->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER) &&
+                !seasonal.contains(spawnId))
                 g_givers.push_back({ data.mapid, data.posX, data.posY, data.posZ, data.id, 0 });
         }
         {
@@ -2659,7 +2666,8 @@ namespace
             for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
             {
                 CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(data.id);
-                if (t && (t->npcflag & UNIT_NPC_FLAG_QUESTGIVER) && !(t->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER) && i < g_givers.size())
+                if (t && (t->npcflag & UNIT_NPC_FLAG_QUESTGIVER) && !(t->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER) &&
+                    !seasonal.contains(spawnId) && i < g_givers.size())
                     g_givers[i++].zone = zoneOf[spawnId];
             }
         }
@@ -2693,7 +2701,7 @@ namespace
                 (t->rank != CREATURE_ELITE_NORMAL && t->rank != CREATURE_ELITE_ELITE))
                 continue;
             MapEntry const* m = sMapStore.LookupEntry(data.mapid);
-            if (!m || m->Instanceable())
+            if (!m || m->Instanceable() || seasonal.contains(spawnId))
                 continue;
             ++g_preyCount[data.id];
             g_prey.push_back({ data.mapid, data.posX, data.posY, data.posZ, data.id, t->minlevel, t->maxlevel,
