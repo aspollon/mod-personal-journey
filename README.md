@@ -2,7 +2,7 @@
 
 A journey of your own instead of the quests everyone already knows. First release: wishes and ideas are welcome.
 
-Every hero lives one saga that never ends: the language model plans the next few acts ahead (a goal, a foe, a land), each act a handful of tasks - main ones, small local errands between them, and a climax - and after every act the hero makes a choice that the story, the world's memory and the factions remember. Every few acts a saga closes and the next grows out of it. `.journey saga` shows where it stands. Tasks come from all sorts of folk around - the innkeeper, a cook, a guard - not only the usual quest givers.
+Every hero lives one saga that never ends: the language model plans the next few acts ahead (a goal, a foe, a land), each act a handful of tasks - main ones, small local errands between them, and a climax - and after every act the hero makes a choice that the story, the world's memory and the factions remember. Every few acts a saga closes and the next grows out of it. Its title, and each act as it begins, appear big in the middle of the screen like a raid warning, without its alarm. `.journey saga` shows where it stands. Tasks come from all sorts of folk around - the innkeeper, a cook, a guard - not only the usual quest givers.
 
 Now and then the world stirs where a hero journeys: a raid on the village (waves, then their leader - a dungeon's boss, if one fits), a champion abroad, a captive to free, a lost traveller, a feast, for the highest levels a world boss. Public: everyone near gets the task, marked on the map. A choice in the saga may bring its foes down on the village.
 

@@ -1333,6 +1333,14 @@ namespace
         p->SendDirectMessage(&data);
     }
 
+    // a saga's and an act's beginning, big in the middle of the screen like a raid warning but without its alarm
+    // (the add-on shows it); the chat keeps a line either way
+    void Herald(Player* p, std::string const& text)
+    {
+        Whisper(p, "PJ\tHERALD\t" + text);
+        ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r |cffffd100" + text + "|r");
+    }
+
     void SendVoice(Player* p, uint32 entry)
     {
         static char const* const tokens[] = { "", "Human", "Orc", "Dwarf", "NightElf", "Scourge", "Tauren", "Gnome", "Troll",
@@ -1757,7 +1765,7 @@ namespace
                 ++s.no;
                 s.title = title.empty() ? "The Long Road" : title;
                 s.thread = thread;
-                ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r A new saga begins: |cffffd100" + s.title + "|r.");
+                Herald(p, "A new saga begins: " + s.title);
                 CoaChatBridge::Happened(p, "A new chapter of your life began: " + s.title + ". " + s.thread);
             }
             LOG_INFO("module", "Personal Journey: {} new act(s) for {}'s saga \"{}\".", got, p->GetName(), s.title);
@@ -1831,6 +1839,8 @@ namespace
         if (!g_sc.on || !role)
             return;
         Saga& s = g_sagas[p->GetGUID().GetCounter()];
+        if (!s.written && !s.acts.empty())
+            Herald(p, "Act " + std::to_string(s.actNo) + ": " + s.acts.front().title);
         ++s.written;
         if (role == 1)
             ++s.mains;
@@ -1859,7 +1869,7 @@ namespace
         s.climaxTitle.clear();
         if (s.actNo > g_sc.acts)
         {
-            ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r The saga |cffffd100" + s.title + "|r has come to its end.");
+            Herald(p, "The saga " + s.title + " has come to its end.");
             CoaChatBridge::Happened(p, "Your saga \"" + s.title + "\" came to its end.");
             CoaChatBridge::Record(p, 0, std::string(p->GetName()) + " brought the saga of \"" + s.title + "\" to its end: " + s.thread, 8);
             s.acts.clear();

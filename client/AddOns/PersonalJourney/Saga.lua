@@ -43,6 +43,12 @@ local ev = CreateFrame("Frame")
 ev:RegisterEvent("CHAT_MSG_ADDON")
 ev:SetScript("OnEvent", function(_, _, prefix, msg, _, sender)
   if prefix ~= PREFIX or sender ~= UnitName("player") then return end
+  local herald = msg:match("^HERALD\t(.*)$")
+  if herald then
+    -- the raid warning's place and size, without its alarm sound
+    RaidNotice_AddMessage(RaidWarningFrame, herald, { r = 1, g = 0.82, b = 0 })
+    return
+  end
   local part = msg:match("^DECIDEQ\t(.*)$")
   if part then question = question .. part return end
   local optA, optB = msg:match("^DECIDE\t([^\t]*)\t(.*)$")
