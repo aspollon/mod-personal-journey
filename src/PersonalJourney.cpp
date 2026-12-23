@@ -1540,6 +1540,7 @@ namespace
         std::string climaxTitle;       // the current act's climax, once written
         std::string question, optA, optB, factionA, factionB;   // a choice waiting for the hero
         bool planning = false, deciding = false;
+        bool midAsked = false;         // one choice inside an act at most (not kept over a restart)
         time_t retryAt = 0, remindAt = 0;
         uint32 fails = 0;
     };
@@ -1548,7 +1549,7 @@ namespace
     std::mutex g_sagaLock;
     std::vector<SagaDone> g_sagaDone;
 
-    struct SagaCfg { bool on = true; uint32 acts = 6, actTasks = 5; bool decisions = true; int32 decisionRep = 250; } g_sc;
+    struct SagaCfg { bool on = true; uint32 acts = 6, actTasks = 5; bool decisions = true; int32 decisionRep = 250; uint32 midChance = 30; } g_sc;
 
     std::string const PlanSchema = R"({"type":"object","properties":{"saga_title":{"type":"string"},"thread":{"type":"string"},)"
         R"("act1_title":{"type":"string"},"act1_goal":{"type":"string"},"act1_foe":{"type":"string"},"act1_where":{"type":"string"},)"
@@ -1687,14 +1688,23 @@ namespace
             LOG_INFO("module", "Personal Journey: {} acts of {}'s saga are being planned.", want, p->GetName());
     }
 
-    void AskChoice(Player* p, Saga& s, Act const& done, std::string const& how)
+    void AskChoice(Player* p, Saga& s, Act const& done, std::string const& how, bool mid = false)
     {
         std::ostringstream o;
         o << "You are the storyteller of an endless tale in World of Warcraft. Its hero: " << HeroLine(p) << ". The saga \""
-          << s.title << "\": " << s.thread << "\nAn act has just ended: \"" << done.title << "\" - " << done.goal
-          << " The hero's last deed: " << how << "\n"
-             "Now the hero must make a choice with weight, as in a good roleplaying game: two ways on, both understandable,"
-             " each with a price. Write the question as the hero hears it from someone in the story (two or three sentences,"
+          << s.title << "\": " << s.thread << "\n";
+        if (!s.decisions.empty())
+            o << "Choices the hero made before: " << Tail(s.decisions, 300) << "\n";
+        if (mid)
+            o << "Act " << s.actNo << " is under way: \"" << done.title << "\" - " << done.goal << " The hero has just done this: "
+              << how << "\nDoes a real dilemma grow out of that deed, here and now (what to do with a prisoner, whom to tell,"
+                 " which side to help, what to keep)? Only if it truly fits the story: otherwise reply with an empty question,"
+                 " and the tale simply goes on.\nIf it fits, the hero must make a choice with weight, as in a good roleplaying"
+                 " game: two ways on, both understandable, each with a price. Write";
+        else
+            o << "An act has just ended: \"" << done.title << "\" - " << done.goal << " The hero's last deed: " << how << "\n"
+                 "Now the hero must make a choice with weight, as in a good roleplaying game: two ways on, both understandable,"
+                 " each with a price. Write the question as the hero hears it from someone in the story (two or three sentences,"
              " no game terms). option_a and option_b: what the hero does, each in at most five words, in the imperative"
              " (\"Spare the deserter\"). faction_a and faction_b: the name of a faction of Azeroth that would think better of"
              " the hero for that way (Stormwind, Ironforge, Darnassus, Gnomeregan Exiles, Orgrimmar, Thunder Bluff, Undercity,"
@@ -1881,8 +1891,19 @@ namespace
         if (!g_sc.on)
             return;
         Saga& s = g_sagas[p->GetGUID().GetCounter()];
-        if (s.climaxTitle.empty() || title != s.climaxTitle || s.acts.empty())
+        if (s.acts.empty())
             return;
+        if (s.climaxTitle.empty() || title != s.climaxTitle)
+        {
+            // inside an act a choice comes now and then, where the deed gives rise to one; the model may decline
+            if (g_sc.decisions && g_sc.midChance && !s.midAsked && s.question.empty() && !s.deciding &&
+                Rand(1, 100) <= g_sc.midChance)
+            {
+                s.midAsked = true;
+                AskChoice(p, s, s.acts.front(), title + ": " + objective, true);
+            }
+            return;
+        }
         Act done = s.acts.front();
         s.acts.erase(s.acts.begin());
         s.past += "\nAct " + std::to_string(s.actNo) + ", \"" + done.title + "\": " + done.goal + " - " + objective + " (done)";
@@ -1892,6 +1913,7 @@ namespace
         s.written = 0;
         s.actLen = 0;
         s.mains = 0;
+        s.midAsked = false;
         s.climaxTitle.clear();
         if (s.actNo > g_sc.acts)
         {
@@ -2953,6 +2975,7 @@ namespace
         g_sc.actTasks = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("PersonalJourney.Saga.ActTasks", 5), 2, 15);
         g_sc.decisions = sConfigMgr->GetOption<bool>("PersonalJourney.Saga.Choices", true);
         g_sc.decisionRep = sConfigMgr->GetOption<int32>("PersonalJourney.Saga.ChoiceReputation", 250);
+        g_sc.midChance = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.Saga.MidActChoice", 30));
         EventConfig();
         g_cfg.heirloomEvery = sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomEvery", 12);
         g_cfg.reputation = sConfigMgr->GetOption<bool>("PersonalJourney.Reputation", true);
