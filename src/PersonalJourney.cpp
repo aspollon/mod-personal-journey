@@ -427,6 +427,32 @@ namespace
         return left <= straight * 0.35f && len <= straight * 2.0f + 400.0f && std::fabs(end.z - z) < 15.0f;
     }
 
+    // The side as the tale should see it; mod-freeborn's templates mark a hero who walks with no side.
+    std::string SideWord(Player* p)
+    {
+        static uint32 const freeborn = sConfigMgr->GetOption<uint32>("Freeborn.FactionTemplate", 9910, false);
+        static uint32 const outcast = sConfigMgr->GetOption<uint32>("Freeborn.OutcastFactionTemplate", 9911, false);
+        if (p->GetFaction() == freeborn)
+            return "a Freeborn, sworn to neither Alliance nor Horde: welcome wherever their deeds have earned it, so their"
+                   " errands may lead into the lands of either side, and their choices weigh with every people";
+        if (p->GetFaction() == outcast)
+            return "an outcast, shunned by every people and hunted by their guards";
+        return p->GetTeamId() == TEAM_ALLIANCE ? "of the Alliance" : "of the Horde";
+    }
+
+    // Friendly as the game itself judges it: standing first (a Freeborn's faction template is friend to no town),
+    // the faction template only where there is no standing to ask.
+    bool Welcomes(Player* p, FactionTemplateEntry const* theirs, FactionTemplateEntry const* mine)
+    {
+        FactionEntry const* f = sFactionStore.LookupEntry(theirs->faction);
+        if (f && f->CanHaveReputation())
+        {
+            ReputationRank rank = p->GetReputationRank(f->ID);
+            return rank >= REP_FRIENDLY || (rank >= REP_NEUTRAL && theirs->IsFriendlyTo(*mine));
+        }
+        return theirs->IsFriendlyTo(*mine);
+    }
+
     // Hunting grounds come from the spawn table, not from what happens to be loaded around a town.
     std::vector<Choice> HuntChoices(Player* p, bool elite)
     {
@@ -445,7 +471,7 @@ namespace
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s.entry);
             FactionTemplateEntry const* theirs = t ? sFactionTemplateStore.LookupEntry(t->faction) : nullptr;
             // hostile, or neutral (the yellow boars and wolves of a starting zone) unless they are people of a town
-            if (!t || !theirs || !mine || theirs->IsFriendlyTo(*mine) ||
+            if (!t || !theirs || !mine || Welcomes(p, theirs, mine) ||
                 (!theirs->IsHostileTo(*mine) && t->type == CREATURE_TYPE_HUMANOID))
                 continue;
             bool fits = elite ? (int32(s.maxLevel) >= lvl - 3 && int32(s.minLevel) <= lvl + 1)
@@ -513,7 +539,7 @@ namespace
                 continue;
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s.entry);
             FactionTemplateEntry const* theirs = t ? sFactionTemplateStore.LookupEntry(t->faction) : nullptr;
-            if (!t || !theirs || !mine || theirs->IsHostileTo(*mine) || !theirs->IsFriendlyTo(*mine))
+            if (!t || !theirs || !mine || !Welcomes(p, theirs, mine))
                 continue;
             near.push_back(&s);
         }
@@ -550,7 +576,7 @@ namespace
                 continue;
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s.entry);
             FactionTemplateEntry const* theirs = t ? sFactionTemplateStore.LookupEntry(t->faction) : nullptr;
-            if (!t || !theirs || !mine || !theirs->IsFriendlyTo(*mine))
+            if (!t || !theirs || !mine || !Welcomes(p, theirs, mine))
                 continue;
             byZone[s.zone].push_back(&s);
         }
@@ -811,7 +837,7 @@ namespace
           << ".\n";
         ChrRacesEntry const* race = sChrRacesStore.LookupEntry(p->getRace());
         ChrClassesEntry const* cls = sChrClassesStore.LookupEntry(p->getClass());
-        s << "The hero: a " << (race ? race->name[0] : "") << " " << (cls ? cls->name[0] : "") << ". Wherever you use the hero's"
+        s << "The hero: a " << (race ? race->name[0] : "") << " " << (cls ? cls->name[0] : "") << ", " << SideWord(p) << ". Wherever you use the hero's"
              " name, write $N exactly (the game puts the name in); never give the hero any other name.\n";
         s << SheetLine(p);
         if (jp.story.empty())
@@ -1590,7 +1616,7 @@ namespace
         ChrRacesEntry const* race = sChrRacesStore.LookupEntry(p->getRace());
         ChrClassesEntry const* cls = sChrClassesStore.LookupEntry(p->getClass());
         return std::string("a level ") + std::to_string(p->GetLevel()) + " " + (race ? race->name[0] : "") + " " +
-               (cls ? cls->name[0] : "") + " of the " + (p->GetTeamId() == TEAM_ALLIANCE ? "Alliance" : "Horde") + ", now in " +
+               (cls ? cls->name[0] : "") + " " + SideWord(p) + ", now in " +
                AreaName(p->GetZoneId());
     }
 
