@@ -504,8 +504,8 @@
         }
         e.type = kind;
         uint8 level = hero->GetLevel();
-        uint32 near = 0;   // a raid grows with the people there to meet it
-        m->DoForAllPlayers([&](Player* p) { if (!p->GetSession()->IsBot() && p->IsWithinDist2d(e.cx, e.cy, 200.0f)) ++near; });
+        uint32 nearby = 0;   // a raid grows with the people there to meet it
+        m->DoForAllPlayers([&](Player* p) { if (!p->GetSession()->IsBot() && p->IsWithinDist2d(e.cx, e.cy, 200.0f)) ++nearby; });
         if (band)
         {
             e.foes = band->entries;
@@ -546,7 +546,7 @@
         switch (kind)
         {
             case E_RAID:
-                e.perWave = std::min<uint32>(3 + 2 * std::max<uint32>(near, 1), 8);
+                e.perWave = std::min<uint32>(3 + 2 * std::max<uint32>(nearby, 1), 8);
                 e.waves = std::max<uint32>(2, std::min<uint32>(g_ec.maxFoes / e.perWave, 3));
                 e.need = e.perWave * e.waves * 2 / 3;
                 break;

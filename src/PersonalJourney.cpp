@@ -109,7 +109,7 @@ namespace
         std::string where;     // visiting: the place the person stands
         float x = 0, y = 0, z = 0; // exploring: the spot to reach; visiting: where the person stands
         uint16 map = 0;            // visiting far away: the person's map (another continent, perhaps)
-        bool far = false;          // a journey into another land
+        bool faraway = false;          // a journey into another land
     };
 
     // Where a task being planned starts: the hero, or the person he will hand in the task he holds to.
@@ -460,7 +460,7 @@ namespace
         float range = elite ? g_cfg.bountyRadius : g_cfg.huntRadius;
         int32 lvl = int32(p->GetLevel());
         struct Near { Prey const* s; float d; bool fits; };
-        std::vector<Near> near;
+        std::vector<Near> nearby;
         for (Prey const& s : g_prey)
         {
             if (s.map != g_at.map || s.elite != elite || s.lone || (!elite && g_preyCount[s.entry] < 3))
@@ -476,16 +476,16 @@ namespace
                 continue;
             bool fits = elite ? (int32(s.maxLevel) >= lvl - 3 && int32(s.minLevel) <= lvl + 1)
                               : (int32(s.maxLevel) >= lvl - 5 && int32(s.minLevel) <= lvl + 2);
-            near.push_back({ &s, d, fits });
+            nearby.push_back({ &s, d, fits });
         }
-        bool anyFits = std::any_of(near.begin(), near.end(), [](Near const& n) { return n.fits; });
+        bool anyFits = std::any_of(nearby.begin(), nearby.end(), [](Near const& n) { return n.fits; });
         if (elite && !anyFits)
             return {};
         // the level window may be off where World Journey rescales a zone: then simply the nearest
-        std::sort(near.begin(), near.end(), [](Near const& a, Near const& b) { return a.d < b.d; });
+        std::sort(nearby.begin(), nearby.end(), [](Near const& a, Near const& b) { return a.d < b.d; });
         std::vector<Choice> out;
         uint32 tries = 0;   // each look at the navigation mesh costs a little
-        for (Near const& n : near)
+        for (Near const& n : nearby)
         {
             if ((anyFits && !n.fits) || std::any_of(out.begin(), out.end(), [&](Choice const& o) { return o.entry == n.s->entry; }))
                 continue;
@@ -529,7 +529,7 @@ namespace
     std::vector<Choice> VisitChoices(Player* p, uint32 giverEntry)
     {
         FactionTemplateEntry const* mine = p->GetFactionTemplateEntry();
-        std::vector<Spot const*> near;
+        std::vector<Spot const*> nearby;
         for (Spot const& s : g_givers)
         {
             if (s.map != g_at.map || s.entry == giverEntry)
@@ -541,11 +541,11 @@ namespace
             FactionTemplateEntry const* theirs = t ? sFactionTemplateStore.LookupEntry(t->faction) : nullptr;
             if (!t || !theirs || !mine || !Welcomes(p, theirs, mine))
                 continue;
-            near.push_back(&s);
+            nearby.push_back(&s);
         }
-        std::shuffle(near.begin(), near.end(), g_rng);
+        std::shuffle(nearby.begin(), nearby.end(), g_rng);
         std::vector<Choice> out;
-        for (Spot const* s : near)
+        for (Spot const* s : nearby)
         {
             if (std::any_of(out.begin(), out.end(), [&](Choice const& o) { return o.entry == s->entry; }))
                 continue;
@@ -609,7 +609,7 @@ namespace
             c.where = PlaceOf(z.s->map, z.s->x, z.s->y, z.s->z);
             c.x = z.s->x; c.y = z.s->y; c.z = z.s->z;
             c.map = z.s->map;
-            c.far = true;
+            c.faraway = true;
             out.push_back(c);
         }
         return out;
@@ -2351,7 +2351,7 @@ namespace
         // a number the words made up must not quarrel with the count the game shows
         if (q.type == J_KILL || q.type == J_COLLECT || q.type == J_PVP)
             q.objective = Recount(q.objective, jp.pMixed ? 0 : q.count);   // the story text may speak of "two days"
-        q.endAt = q.type == J_TALK ? OriginAt(c.far ? c.map : jp.pAt.map, c.x, c.y, c.z) : jp.pAt;
+        q.endAt = q.type == J_TALK ? OriginAt(c.faraway ? c.map : jp.pAt.map, c.x, c.y, c.z) : jp.pAt;
         if (q.title.size() > 60)
             q.title.resize(60);
         if (jp.pMixed && q.title.empty())
@@ -2466,11 +2466,11 @@ namespace
             bool go = jp.zoneStreak >= g_cfg.travelAfter ? Rand(1, 100) <= 70 : Rand(1, 100) <= g_cfg.travelChance;
             if (go)
             {
-                std::vector<Choice> far = TravelChoices(p, gt->Entry);
-                if (!far.empty())
+                std::vector<Choice> faraway = TravelChoices(p, gt->Entry);
+                if (!faraway.empty())
                 {
                     type = J_TALK;
-                    kinds[J_TALK] = far;
+                    kinds[J_TALK] = faraway;
                     jp.pTravel = true;
                 }
             }
