@@ -39,7 +39,7 @@
         uint32 leader = 0, friendEntry = 0, repFaction = 0;
         std::string place, foeName, alert, title, text, objective, done;
         uint32 waves = 0, perWave = 0, need = 0;
-        std::set<ObjectGuid> mobs, folk;
+        std::set<ObjectGuid> mobs, folk, fallen;   // fallen: deaths already credited, whoever dealt them
         ObjectGuid leaderGuid, friendGuid;
         bool leaderOut = false, reached = false, started = false, success = false, wild = false;
         time_t until = 0;
@@ -731,6 +731,8 @@
         LOG_INFO("module", "Personal Journey: event \"{}\" near {} ended ({}).", e.title, e.place, e.success ? "done" : "time ran out");
     }
 
+    void EvFallen(Event& e, Creature* victim, Player* killer);
+
     void EventUpdate()
     {
         std::vector<EvText> texts;
@@ -771,6 +773,10 @@
                 if (p->IsWithinDist2d(x, y, e.type == E_LOST || e.type == E_WORLDBOSS ? 250.0f : 150.0f) || p->GetGUID().GetCounter() == e.hero)
                     Join(e, p);
             });
+            // the kill hook only sees a player's own blows: catch every other death here
+            for (ObjectGuid g : std::vector<ObjectGuid>(e.mobs.begin(), e.mobs.end()))
+                if (Creature* c = m->GetCreature(g); c && !c->IsAlive())
+                    EvFallen(e, c, nullptr);
             if (e.type == E_RAID)
             {
                 uint32 alive = 0;
@@ -854,24 +860,36 @@
         }
     }
 
+    // A foe's death counts for every member near it, whoever dealt the blow (pet, bot, guard).
+    void EvFallen(Event& e, Creature* victim, Player* killer)
+    {
+        if (!e.fallen.insert(victim->GetGUID()).second)
+            return;
+        bool goal = victim->GetGUID() == e.leaderGuid;
+        for (ObjectGuid::LowType g : e.members)
+            if (Player* p = ObjectAccessor::FindPlayerByLowGUID(g))
+                if (p == killer || g == e.hero || p->IsWithinDist(victim, 150.0f))
+                {
+                    p->KilledMonsterCredit(goal ? CreditGoal : CreditDeed);
+                    if (goal)   // the leader comes last: the band is beaten, so nobody is left short
+                        for (uint32 i = 0; i < e.need + e.perWave; ++i)
+                            p->KilledMonsterCredit(CreditDeed);
+                }
+        if (goal)
+        {
+            e.success = true;
+            Alert(e, std::string(victim->GetName()) + " has fallen!", true);
+        }
+    }
+
     void EventKill(Player* killer, Creature* victim)
     {
         for (auto& [id, e] : g_events)
-        {
-            if (!e.started || !e.mobs.count(victim->GetGUID()))
-                continue;
-            bool goal = victim->GetGUID() == e.leaderGuid;
-            for (ObjectGuid::LowType g : e.members)
-                if (Player* p = ObjectAccessor::FindPlayerByLowGUID(g))
-                    if (p->IsWithinDist(victim, 100.0f) || p == killer)
-                        p->KilledMonsterCredit(goal ? CreditGoal : CreditDeed);
-            if (goal)
+            if (e.started && e.mobs.count(victim->GetGUID()))
             {
-                e.success = true;
-                Alert(e, std::string(victim->GetName()) + " has fallen!", true);
+                EvFallen(e, victim, killer);
+                return;
             }
-            return;
-        }
     }
 
     void EventDance(Player* p)
