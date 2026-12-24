@@ -854,6 +854,9 @@ namespace
         if (!known.empty())
             s << "What the quest giver knows of the hero (from their own dealings, or as told around here - let it colour the"
                  " words where it fits, as something heard if it is hearsay):\n" << known;
+        std::string const stand = CoaChatBridge::StandingLine(p, "n" + std::to_string(t->Entry));
+        if (!stand.empty())
+            s << "The quest giver toward the hero, for the quest text: " << stand << "\n";
         if (!jp.pAsk.empty())
             s << "Just now, talking with the hero, the quest giver asked for help: \"" << jp.pAsk << "\". This task is that request:"
                  " tell it as following straight from the talk.\n";
