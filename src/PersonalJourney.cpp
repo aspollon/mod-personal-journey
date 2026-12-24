@@ -111,6 +111,7 @@ namespace
         float x = 0, y = 0, z = 0; // exploring: the spot to reach; visiting: where the person stands
         uint16 map = 0;            // visiting far away: the person's map (another continent, perhaps)
         bool faraway = false;          // a journey into another land
+        std::string lives;             // exploring: the creatures that really live at the spot
     };
 
     // Where a task being planned starts: the hero, or the person he will hand in the task he holds to.
@@ -454,6 +455,52 @@ namespace
         return theirs->IsFriendlyTo(*mine);
     }
 
+    // What a creature is, for the model: it described trolls and boars as "eight-legged horrors" when it had only names.
+    std::string KindOf(uint32 entry)
+    {
+        CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(entry);
+        if (!t)
+            return "";
+        if (t->type == CREATURE_TYPE_BEAST)
+        {
+            switch (t->family)
+            {
+                case CREATURE_FAMILY_WOLF: return "a wolf";
+                case CREATURE_FAMILY_CAT: return "a big cat";
+                case CREATURE_FAMILY_SPIDER: return "a spider";
+                case CREATURE_FAMILY_BEAR: return "a bear";
+                case CREATURE_FAMILY_BOAR: return "a boar";
+                case CREATURE_FAMILY_CROCOLISK: return "a crocolisk";
+                case CREATURE_FAMILY_CARRION_BIRD: return "a vulture";
+                case CREATURE_FAMILY_CRAB: return "a crab";
+                case CREATURE_FAMILY_GORILLA: return "a gorilla";
+                case CREATURE_FAMILY_RAPTOR: return "a raptor";
+                case CREATURE_FAMILY_TALLSTRIDER: return "a tallstrider";
+                case CREATURE_FAMILY_HYENA: return "a hyena";
+                case CREATURE_FAMILY_BAT: return "a bat";
+                case CREATURE_FAMILY_WIND_SERPENT: return "a wind serpent";
+                case CREATURE_FAMILY_SCORPID: return "a scorpid";
+                case CREATURE_FAMILY_TURTLE: return "a turtle";
+                case CREATURE_FAMILY_SERPENT: return "a serpent";
+                case CREATURE_FAMILY_RAVAGER: return "a ravager";
+                case CREATURE_FAMILY_WASP: return "a wasp";
+                case CREATURE_FAMILY_WORM: return "a worm";
+                default: return "a beast";
+            }
+        }
+        switch (t->type)
+        {
+            case CREATURE_TYPE_HUMANOID: return "a humanoid";
+            case CREATURE_TYPE_UNDEAD: return "an undead";
+            case CREATURE_TYPE_ELEMENTAL: return "an elemental";
+            case CREATURE_TYPE_DEMON: return "a demon";
+            case CREATURE_TYPE_DRAGONKIN: return "a dragonkin";
+            case CREATURE_TYPE_GIANT: return "a giant";
+            case CREATURE_TYPE_MECHANICAL: return "a machine";
+            default: return "";
+        }
+    }
+
     // Hunting grounds come from the spawn table, not from what happens to be loaded around a town.
     std::vector<Choice> HuntChoices(Player* p, bool elite, bool loose = false)
     {
@@ -644,6 +691,18 @@ namespace
             c.name = PlaceOf(s.map, s.x, s.y, s.z);
             c.where = c.name;
             c.x = s.x; c.y = s.y; c.z = s.z;
+            // what is really there, so the story does not invent tombs and horrors
+            std::vector<std::string> names;
+            for (Prey const& o : g_prey)
+            {
+                if (o.map != s.map || names.size() >= 3 || std::hypot(o.x - s.x, o.y - s.y) > 80.0f)
+                    continue;
+                CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(o.entry);
+                if (t && std::find(names.begin(), names.end(), t->Name) == names.end())
+                    names.push_back(t->Name);
+            }
+            for (std::string const& n : names)
+                c.lives += (c.lives.empty() ? "" : ", ") + n;
             out.push_back(c);
         }
         return out;
@@ -885,11 +944,23 @@ namespace
         for (size_t i = 0; i < choices.size(); ++i)
         {
             s << (i + 1) << ". " << choices[i].name;
+            if (type == J_KILL || type == J_BOUNTY)
+            {
+                std::string kind = KindOf(choices[i].entry);
+                if (!kind.empty()) s << " (" << kind << ")";
+            }
             if (type == J_TALK || type == J_KILL || type == J_BOUNTY) s << (type == J_TALK ? " in " : " near ") << choices[i].where;
+            if (type == J_EXPLORE) s << (choices[i].lives.empty() ? " - open land, no creatures to speak of"
+                                                                  : " - what lives there: " + choices[i].lives);
             if (type == J_DUNGEON || type == J_PVP) s << " in " << choices[i].where;
             if (type == J_COLLECT) s << " (carried by " << choices[i].where << ")";
             s << "\n";
         }
+        s << "Speak only of the creatures and places in this list, as what they are (the kind in brackets, the names given):"
+             " never turn them into something else and never add monsters, crypts, tombs or ruins the list does not name.\n";
+        if (type == J_EXPLORE)
+            s << "Nothing needs to be fought or gathered there: the hero only goes, looks and comes back. Do not ask the hero to"
+                 " slay, clear or collect anything.\n";
         if (jp.pHeirloom)
             s << "This task closes a long chapter of the hero's journey. The quest giver has an heirloom that has been in their"
                  " family for generations (or one their family lost, which this task brings back) and, in thanks for all the"
