@@ -1702,11 +1702,20 @@ namespace
     {
         std::vector<std::string> foes, places;
         int32 lvl = int32(p->GetLevel());
+        // nearest first: the spawn table's own order would always offer the same corner of a zone
+        std::vector<std::pair<float, Prey const*>> near;
         for (Prey const& s : g_prey)
         {
-            if (s.map != p->GetMapId() || std::hypot(s.x - p->GetPositionX(), s.y - p->GetPositionY()) > 1500.0f ||
-                int32(s.maxLevel) < lvl - 6 || int32(s.minLevel) > lvl + 6 || g_preyCount[s.entry] < 3)
+            float d = std::hypot(s.x - p->GetPositionX(), s.y - p->GetPositionY());
+            if (s.map != p->GetMapId() || d > 1500.0f || int32(s.maxLevel) < lvl - 6 || int32(s.minLevel) > lvl + 6 ||
+                g_preyCount[s.entry] < 3)
                 continue;
+            near.push_back({ d, &s });
+        }
+        std::sort(near.begin(), near.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
+        for (auto const& n : near)
+        {
+            Prey const& s = *n.second;
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s.entry);
             if (t && foes.size() < 16 && std::find(foes.begin(), foes.end(), t->Name) == foes.end())
                 foes.push_back(t->Name);
