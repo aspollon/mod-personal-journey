@@ -62,6 +62,26 @@ offer, progress and turn-in - in a voice of the speaker's people and sex.
 
 *Decline* in the quest window (with the add-on) turns an offered task down: a few seconds later the giver thinks of something else, of another kind and never the same target. `.journey decline` does the same without the add-on. Abandoning a task you took turns it down too; a new one comes after a minute.
 
+## Letters
+
+Now and then someone the hero knows writes to them by mail, written by the language model for this hero and this
+moment:
+
+- **Quest givers** the hero did journey tasks for: thanks or news after the task, how things stand since, a worry, a small
+  favour, or a rumour about the hero they want the truth of (what the world tells of the hero, from mod-ollama-chat-coa).
+- **Bots** the hero talked with or did tasks with in a group: their own adventures, a warning, a question about how the
+  hero fares, the wish to travel together again.
+
+The hero can answer, and the answer comes back after a while and takes up what they wrote. A bot is answered with the
+mail's own Reply. An NPC's letter has its Reply button freed by the add-on; the letter goes to the NPC's name and the
+server takes it (words only: items and money stay with the hero). The letters so far go into every new one, so a
+correspondence grows.
+
+Letters are rare on purpose: one a day unasked at most (answers to the hero's own come on top), never two within four
+hours, one writer at most every three days, and nobody writes who has not dealt with the hero for a month. All of it is in
+the `PersonalJourney.Letters.*` settings. `.letters status` lists who may write; `.letters test` (GM) has a letter written
+now, in the mailbox half a minute after it is done.
+
 ## How it works
 
 The quests live in reserved quest ids (`data/sql/db-world`), 300 per kind from 9900001. Each is lent to one character

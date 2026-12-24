@@ -38,6 +38,7 @@
 #include "Opcodes.h"
 #include "WorldPacket.h"
 #include "Player.h"
+#include "PersonalJourney.h"
 #include "ReputationMgr.h"
 #include "QuestDef.h"
 #include "ScriptMgr.h"
@@ -3258,6 +3259,7 @@ public:
             CoaChatBridge::Record(player, jp.q.giver, std::string(player->GetName()) + " did a task for " +
                                   (gt ? gt->Name : std::string("someone")) + " in " + AreaName(player->GetZoneId()) + ": \"" +
                                   jp.q.title + "\" - " + jp.q.objective, weight[jp.q.type < J_TYPES ? jp.q.type : 0]);
+            PersonalLetters_TaskDone(player, jp.q.giver, jp.q.title, jp.q.objective);
         }
         while (jp.story.size() > 10)
             jp.story.pop_front();
@@ -3440,6 +3442,29 @@ public:
         return true;
     }
 };
+
+bool PersonalJourney_On(Player* p)
+{
+    auto it = g_players.find(p->GetGUID().GetCounter());
+    return g_cfg.enabled && it != g_players.end() && it->second.enabled;
+}
+
+std::string PersonalJourney_Hero(Player* p)
+{
+    return HeroLine(p);
+}
+
+std::string PersonalJourney_SagaNow(Player* p)
+{
+    auto it = g_sagas.find(p->GetGUID().GetCounter());
+    if (it == g_sagas.end() || !it->second.no || it->second.title.empty())
+        return "";
+    Saga const& s = it->second;
+    std::string line = "The saga of \"" + s.title + "\": " + s.thread;
+    if (!s.acts.empty())
+        line += " Now, in act " + std::to_string(s.actNo) + " (\"" + s.acts[0].title + "\"): " + s.acts[0].goal;
+    return line;
+}
 
 void AddSC_personal_journey()
 {

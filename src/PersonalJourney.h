@@ -1,0 +1,23 @@
+/*
+ * mod-personal-journey - what the journey tells the module's other parts (the letters). World thread only.
+ * Released under GNU AGPL v3: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
+ */
+
+#ifndef PERSONAL_JOURNEY_H
+#define PERSONAL_JOURNEY_H
+
+#include <cstdint>
+#include <string>
+
+class Player;
+
+// Whether the player walks the journey now (the button beside the minimap).
+bool PersonalJourney_On(Player* p);
+// The hero for a prompt: level, people, class, side and where they are.
+std::string PersonalJourney_Hero(Player* p);
+// The saga under way and its current act, for a prompt; "" without one.
+std::string PersonalJourney_SagaNow(Player* p);
+// A journey task was handed in to `giverEntry` (defined in PersonalLetters.cpp: the giver becomes a correspondent).
+void PersonalLetters_TaskDone(Player* p, uint32_t giverEntry, std::string const& title, std::string const& objective);
+
+#endif

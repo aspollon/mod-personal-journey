@@ -258,3 +258,55 @@ PersonalJourney.Journal.Enable = 1
 PersonalJourney.Journal.Item = 9901001
 PersonalJourney.Journal.NovelItem = 9901002
 PersonalJourney.Journal.MaxTokens = 2500
+
+#
+#    PersonalJourney.Letters.Enable
+#    PersonalJourney.Letters.FromNpcs
+#    PersonalJourney.Letters.FromBots
+#        Description: Letters. Now and then someone the hero knows writes to them by mail: a quest giver they did
+#                     journey tasks for (thanks, news, a worry, a rumour they heard about the hero), or a bot they
+#                     talked or travelled with (its own adventures, a warning, the wish to travel together again).
+#                     The hero can answer: a bot with the mail's Reply, an NPC by writing to its name (the add-on
+#                     frees the Reply button on its letters). The answer comes back after a while and takes up what
+#                     the hero wrote. A letter to an NPC carries words only: items and money stay with the hero.
+#                     Only for heroes on their journey. Commands: .letters status, .letters test (GM).
+#        Default:     1, 1, 1
+
+PersonalJourney.Letters.Enable = 1
+PersonalJourney.Letters.FromNpcs = 1
+PersonalJourney.Letters.FromBots = 1
+
+#
+#    PersonalJourney.Letters.PerDay
+#    PersonalJourney.Letters.SenderDays
+#    PersonalJourney.Letters.KnownDays
+#    PersonalJourney.Letters.Chance
+#    PersonalJourney.Letters.LookMinutes
+#        Description: How rare letters are. PerDay: letters a hero gets unasked in a day (answers to their own come
+#                     on top), never two within four hours. SenderDays: one writer writes at most every this many
+#                     days. KnownDays: someone the hero has not dealt with for longer no longer writes. Chance:
+#                     percent that a letter is written at each look; LookMinutes: how often the post looks.
+#        Default:     1, 3, 30, 20, 30
+
+PersonalJourney.Letters.PerDay = 1
+PersonalJourney.Letters.SenderDays = 3
+PersonalJourney.Letters.KnownDays = 30
+PersonalJourney.Letters.Chance = 20
+PersonalJourney.Letters.LookMinutes = 30
+
+#
+#    PersonalJourney.Letters.DelayMin
+#    PersonalJourney.Letters.DelayMax
+#    PersonalJourney.Letters.ReplyMin
+#    PersonalJourney.Letters.ReplyMax
+#    PersonalJourney.Letters.MaxTokens
+#        Description: Minutes a letter travels before it is in the mailbox (Delay), and minutes before an answer to
+#                     the hero's own letter is written (Reply; it travels a few minutes more). MaxTokens: the longest
+#                     answer of the language model for one letter.
+#        Default:     20, 120, 30, 180, 700
+
+PersonalJourney.Letters.DelayMin = 20
+PersonalJourney.Letters.DelayMax = 120
+PersonalJourney.Letters.ReplyMin = 30
+PersonalJourney.Letters.ReplyMax = 180
+PersonalJourney.Letters.MaxTokens = 700
