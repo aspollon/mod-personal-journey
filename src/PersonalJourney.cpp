@@ -455,6 +455,41 @@ namespace
         return theirs->IsFriendlyTo(*mine);
     }
 
+    // Text the model wrote after losing the thread (seen: "nailsnailsy same as the które which we've shared same as the
+    // rest of thes"): letters of another alphabet, a three-word run said over and over, or no end to the last sentence.
+    bool Garbled(std::string const& text)
+    {
+        if (text.empty())
+            return false;
+        for (unsigned char c : text)
+            if (c >= 0xC4)   // past Latin-1's accents (é, ü): Polish, Cyrillic, CJK and the like
+                return true;
+        std::string t = text;
+        while (!t.empty() && std::isspace(uint8(t.back())))
+            t.pop_back();
+        char last = t.empty() ? '.' : t.back();
+        if (t.size() > 40 && !std::strchr(".!?\"')*~", last))
+            return true;
+        std::vector<std::string> words;
+        std::istringstream in(Lower(t));
+        for (std::string w; in >> w;)
+        {
+            while (!w.empty() && !std::isalpha(uint8(w.back())))
+                w.pop_back();
+            if (!w.empty())
+                words.push_back(w);
+        }
+        std::map<std::string, uint32> runs;
+        for (size_t i = 0; i + 2 < words.size(); ++i)
+            if (++runs[words[i] + " " + words[i + 1] + " " + words[i + 2]] >= 3)
+                return true;
+        for (std::string const& w : words)   // a word stuttered into itself ("nailsnails")
+            for (size_t n = 4; n * 2 <= w.size(); ++n)
+                if (w.compare(0, n, w, n, n) == 0)
+                    return true;
+        return false;
+    }
+
     // What a creature is, for the model: it described trolls and boars as "eight-legged horrors" when it had only names.
     std::string KindOf(uint32 entry)
     {
@@ -2334,6 +2369,12 @@ namespace
                 }
             }
             whole = jp.pMixed ? named >= std::min<size_t>(2, jp.pChoices.size()) : named >= 1;
+        }
+        // a model can lose the thread: words of another language, a phrase over and over, a text cut off mid-word
+        if (whole && (Garbled(q.text) || Garbled(q.objective) || Garbled(q.done)))
+        {
+            LOG_INFO("module", "Personal Journey: a garbled quest text for {} was thrown away.", p->GetName());
+            whole = false;
         }
         if (!whole && !jp.pRetried && !jp.pPrompt.empty())
         {
