@@ -1697,6 +1697,39 @@ namespace
                AreaName(p->GetZoneId());
     }
 
+    // The real creatures and places of the hero's surroundings, so a saga's foes and lands exist in the game.
+    std::string NearbyWorld(Player* p)
+    {
+        std::vector<std::string> foes, places;
+        int32 lvl = int32(p->GetLevel());
+        for (Prey const& s : g_prey)
+        {
+            if (s.map != p->GetMapId() || std::hypot(s.x - p->GetPositionX(), s.y - p->GetPositionY()) > 1500.0f ||
+                int32(s.maxLevel) < lvl - 6 || int32(s.minLevel) > lvl + 6 || g_preyCount[s.entry] < 3)
+                continue;
+            CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s.entry);
+            if (t && foes.size() < 16 && std::find(foes.begin(), foes.end(), t->Name) == foes.end())
+                foes.push_back(t->Name);
+            std::string place = AreaName(sMapMgr->GetAreaId(PHASEMASK_NORMAL, s.map, s.x, s.y, s.z));
+            if (!place.empty() && places.size() < 10 && std::find(places.begin(), places.end(), place) == places.end())
+                places.push_back(place);
+        }
+        std::string out;
+        if (!foes.empty())
+        {
+            out += "Creatures that really live around the hero now:";
+            for (size_t i = 0; i < foes.size(); ++i) out += (i ? ", " : " ") + foes[i];
+            out += ".\n";
+        }
+        if (!places.empty())
+        {
+            out += "Places around the hero:";
+            for (size_t i = 0; i < places.size(); ++i) out += (i ? ", " : " ") + places[i];
+            out += ".\n";
+        }
+        return out;
+    }
+
     void PlanSaga(Player* p, Saga& s)
     {
         if (s.planning || s.deciding || !s.question.empty() || GameTime::GetGameTime().count() < s.retryAt)
@@ -1744,9 +1777,13 @@ namespace
         uint32 first = fresh ? 1 : s.actNo + have;
         if (first + want - 1 >= g_sc.acts)
             o << "Act " << g_sc.acts << " is the saga's finale: the great trouble is met and ended.\n";
+        o << NearbyWorld(p);
         o << "Each act: a title, its goal (what must be done and why, one sentence), its foe (a kind of creature or a named enemy),"
              " and where it plays: a land fit for the hero's strength, near where they are or where the story leads (an act may"
              " lead to another land). Acts grow from one another. Use the lore of Azeroth; no game terms.\n"
+             "The hero's tasks can only send them against creatures that exist in the game: for an act here, take its foe from"
+             " the creatures above and its place from the places above; for another land, only real zones and creatures of"
+             " World of Warcraft. Invent no monsters, tombs or ruins.\n"
              "Reply with one JSON object: saga_title, thread, and act1_title, act1_goal, act1_foe, act1_where up to act"
           << want << "_... for the new acts only.";
         s.planning = true;
@@ -1933,9 +1970,12 @@ namespace
             o << "The hero chose: " << Tail(s.decisions, 300) << "\n";
         o << "Now act " << s.actNo << " of " << g_sc.acts << ": \"" << a.title << "\" - " << a.goal << " (foe: " << a.foe
           << "; where: " << a.where << ").\n";
+        o << "The act's foe and place are the story's background. The task's own targets are only those in the list below:"
+             " never ask the hero to fight or find the act's foe unless it is in that list; let the listed targets serve the"
+             " act's trouble, be stirred up or driven by it.\n";
         if (role == 3)
-            o << "This task is the act's climax: the decisive blow against " << a.foe << " here, the end of this act. Make it feel"
-                 " like that.\n";
+            o << "This task is the act's climax: the decisive blow against the act's trouble here, through the targets below,"
+                 " the end of this act. Make it feel like that.\n";
         else if (role == 2)
             o << "This task is a small local errand on the side, something this place needs right now. It may brush against"
                  " the act's trouble, but it is a story of its own.\n";
