@@ -178,6 +178,68 @@ namespace CoaChatBridge
         return fn ? fn(p, npcEntry, about, maxFacts) : std::string();
     }
 
+    // ---- standing: how a bot or creature feels about a player (mod-ollama-chat-coa keeps it) ----------------------
+
+    // -500 (hostile) to +500 (close friend). `partner` is "b<bot guid>" or "n<creature entry>", as the world's memory
+    // names them; 0 when nothing passed between them or there is no such module.
+    using StandingFn = std::function<int32_t(Player* p, std::string const& partner)>;
+    inline StandingFn& Stander()
+    {
+        static StandingFn fn;
+        return fn;
+    }
+
+    inline int32_t Standing(Player* p, std::string const& partner)
+    {
+        StandingFn& fn = Stander();
+        return fn && p ? fn(p, partner) : 0;
+    }
+
+    // The same as words for a prompt written to the partner: how it feels about the player, and whether it knows
+    // their name; "" without the module.
+    using StandingLineFn = std::function<std::string(Player* p, std::string const& partner)>;
+    inline StandingLineFn& StandingLiner()
+    {
+        static StandingLineFn fn;
+        return fn;
+    }
+
+    inline std::string StandingLine(Player* p, std::string const& partner)
+    {
+        StandingLineFn& fn = StandingLiner();
+        return fn && p ? fn(p, partner) : std::string();
+    }
+
+    // Something between them changes it: a task done for the partner (+25), a kind or a rude letter. `name` is the
+    // partner's. Whoever shares a deed or a letter knows the player's name from then on.
+    using StandingAddFn = std::function<void(Player* p, std::string const& partner, std::string const& name, int32_t delta)>;
+    inline StandingAddFn& StandingAdder()
+    {
+        static StandingAddFn fn;
+        return fn;
+    }
+
+    inline void AddStanding(Player* p, std::string const& partner, std::string const& name, int32_t delta)
+    {
+        StandingAddFn& fn = StandingAdder();
+        if (fn && p)
+            fn(p, partner, name, delta);
+    }
+
+    // What one partner itself went through with the player (its own memories, not hearsay), as lines for a prompt.
+    using PartnerRecallFn = std::function<std::string(Player* p, std::string const& partner, std::string const& about, uint32_t maxFacts)>;
+    inline PartnerRecallFn& PartnerRecaller()
+    {
+        static PartnerRecallFn fn;
+        return fn;
+    }
+
+    inline std::string RecallPartner(Player* p, std::string const& partner, std::string const& about, uint32_t maxFacts)
+    {
+        PartnerRecallFn& fn = PartnerRecaller();
+        return fn && p ? fn(p, partner, about, maxFacts) : std::string();
+    }
+
     // Who a player says they are, from their roleplay sheet (name, title, home, manner, past), as one line for a
     // prompt; "" without a sheet.
     using SheetFn = std::function<std::string(Player* p)>;

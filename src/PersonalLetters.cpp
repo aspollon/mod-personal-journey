@@ -74,8 +74,10 @@ namespace
     std::mutex g_letterLock;
     std::vector<LetterWritten> g_letterDone;                              // filled by worker threads
 
-    std::string const LetterSchema = R"({"type":"object","properties":{"subject":{"type":"string"},"body":{"type":"string"}},)"
-                                     R"("required":["subject","body"]})";
+    std::string const LetterSchema = R"({"type":"object","properties":{"subject":{"type":"string"},"body":{"type":"string"},)"
+                                     R"("hero_tone":{"type":"integer"}},"required":["subject","body"]})";
+
+    std::string LetterPartnerKey(uint8 kind, uint32 id) { return (kind == 0 ? "n" : "b") + std::to_string(id); }
 
     uint32 LetterNow() { return uint32(GameTime::GetGameTime().count()); }
     uint32 LetterDay() { return LetterNow() / 86400; }
@@ -271,7 +273,15 @@ namespace
                 s << "What you know of " << hero << " (from your own dealings, or heard - a rumour may be asked about, as something heard):\n" << known;
         }
         else
+        {
             s << "You are " << c.name << ", " << LetterBotLine(c.id) << ". You know " << hero << " from the road: " << c.about << "\n";
+            std::string own = CoaChatBridge::RecallPartner(p, LetterPartnerKey(c.kind, c.id), c.about, 4);
+            if (!own.empty())
+                s << "What you went through with " << hero << " yourself:\n" << own;
+        }
+        std::string const stand = CoaChatBridge::StandingLine(p, LetterPartnerKey(c.kind, c.id));
+        if (!stand.empty())
+            s << stand << " Let it show in the letter: warm, cool, or sharp, as you feel.\n";
         std::string const saga = PersonalJourney_SagaNow(p);
         if (!saga.empty())
             s << hero << "'s own story now (touch on it only where it concerns you, and never give away more than you could know): " << saga << "\n";
@@ -279,7 +289,8 @@ namespace
         if (!past.empty())
             s << "Your letters so far:\n" << past;
         if (!heroWrote.empty())
-            s << hero << " just wrote to you:\n\"" << heroWrote << "\"\nAnswer it: take up what they said and asked.\n";
+            s << hero << " just wrote to you:\n\"" << heroWrote << "\"\nAnswer it: take up what they said and asked. Also rate"
+                 " how their letter made you feel about them, from -3 (insulting) through 0 to 3 (kind), as hero_tone.\n";
         else if (c.kind == LK_NPC)
             s << "Why you write now (pick what fits you): thanks or news after the task, how things stand since, a worry, a small"
                  " favour to ask, or a rumour about " << hero << " you want to hear the truth of.\n";
@@ -287,7 +298,8 @@ namespace
             s << "Why you write now (pick what fits): what you have been through since you parted, a place or a danger worth a"
                  " warning, a question about how " << hero << " fares, or the wish to travel together again.\n";
         s << "Keep to how you speak (your people and your trade). At most 120 words, signed with your name. The subject: a few words,"
-             " no quotes. Answer as JSON: {\"subject\": \"...\", \"body\": \"...\"}.\n";
+             " no quotes. Answer as JSON: {\"subject\": \"...\", \"body\": \"...\"" << (heroWrote.empty() ? "" : ", \"hero_tone\": 0")
+          << "}.\n";
 
         uint8 const kind = c.kind;
         uint32 const id = c.id;
@@ -320,6 +332,13 @@ namespace
         body = body.substr(0, 1500);
 
         Player* p = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(w.guid));
+        if (p && w.reply)
+        {
+            std::string tone = w.text.substr(std::min(w.text.size(), w.text.find("\"hero_tone\"")));
+            size_t at = tone.find_first_of("-0123456789");
+            int t = at == std::string::npos ? 0 : std::atoi(tone.c_str() + at);
+            CoaChatBridge::AddStanding(p, LetterPartnerKey(w.kind, w.id), w.name, std::clamp(t, -3, 3) * 10);
+        }
         uint32 const delay = w.quick ? 30 : 60 * (w.reply ? urand(2, 8) : urand(g_lc.delayMin, std::max(g_lc.delayMin, g_lc.delayMax)));
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
         MailSender sender = w.kind == LK_NPC ? MailSender(MAIL_CREATURE, w.id) : MailSender(MAIL_NORMAL, w.id);
@@ -373,6 +392,12 @@ namespace
         h.writing = true;
     }
 
+    // friends write more often; a cool or sour standing less
+    uint32 LetterWeight(LetterContact const& c, int32 stand)
+    {
+        return uint32(std::max<int32>(1, 2 + int32(std::min<uint32>(c.deeds, 5)) + stand / 60));
+    }
+
     // `force`: a test from the command, past the day's limit and the dice
     bool LookForLetter(Player* p, LetterHero& h, bool force)
     {
@@ -394,8 +419,11 @@ namespace
                 continue;
             if (!force && (now < c.lastLetter + g_lc.senderDays * 86400 || now > c.met + g_lc.knownDays * 86400))
                 continue;
+            int32 const stand = CoaChatBridge::Standing(p, LetterPartnerKey(c.kind, c.id));
+            if (stand <= -300)
+                continue;   // they want nothing more to do with the hero
             may.push_back(&c);
-            weight += 1 + std::min<uint32>(c.deeds, 5);
+            weight += LetterWeight(c, stand);
         }
         if (may.empty())
             return false;
@@ -403,7 +431,7 @@ namespace
         LetterContact* pick = may.back();
         for (LetterContact* c : may)
         {
-            uint32 w = 1 + std::min<uint32>(c->deeds, 5);
+            uint32 w = LetterWeight(*c, CoaChatBridge::Standing(p, LetterPartnerKey(c->kind, c->id)));
             if (roll <= w) { pick = c; break; }
             roll -= w;
         }
@@ -424,7 +452,10 @@ namespace
         for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
             if (Player* m = ref->GetSource())
                 if (m != p && m->GetSession() && m->GetSession()->IsBot())
+                {
                     MeetWriter(p, LK_BOT, m->GetGUID().GetCounter(), m->GetName(), about, true);
+                    CoaChatBridge::AddStanding(p, LetterPartnerKey(LK_BOT, m->GetGUID().GetCounter()), m->GetName(), 15);
+                }
     }
 
     std::string LetterReadString(WorldPacket& w, bool& ok)
@@ -441,7 +472,10 @@ void PersonalLetters_TaskDone(Player* p, uint32_t giverEntry, std::string const&
         return;
     std::string const about = "\"" + title + "\" - " + objective;
     if (CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(giverEntry))
+    {
         MeetWriter(p, LK_NPC, giverEntry, t->Name, about, true);
+        CoaChatBridge::AddStanding(p, LetterPartnerKey(LK_NPC, giverEntry), t->Name, 25);
+    }
     LetterGroupBots(p, "you did this together: " + about);
 }
 

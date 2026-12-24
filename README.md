@@ -75,7 +75,9 @@ moment:
 The hero can answer, and the answer comes back after a while and takes up what they wrote. A bot is answered with the
 mail's own Reply. An NPC's letter has its Reply button freed by the add-on; the letter goes to the NPC's name and the
 server takes it (words only: items and money stay with the hero). The letters so far go into every new one, so a
-correspondence grows.
+correspondence grows. How the writer feels about the hero (mod-ollama-chat-coa's standing) sets the tone: a friend writes
+warmly and more often, someone the hero treated badly coolly, and someone hostile not at all. A task done for a quest
+giver raises their standing, and the hero's own letters raise or lower it by their tone.
 
 Letters are rare on purpose: one a day unasked at most (answers to the hero's own come on top), never two within four
 hours, one writer at most every three days, and nobody writes who has not dealt with the hero for a month. All of it is in
