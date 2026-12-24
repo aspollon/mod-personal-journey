@@ -455,7 +455,7 @@ namespace
     }
 
     // Hunting grounds come from the spawn table, not from what happens to be loaded around a town.
-    std::vector<Choice> HuntChoices(Player* p, bool elite)
+    std::vector<Choice> HuntChoices(Player* p, bool elite, bool loose = false)
     {
         FactionTemplateEntry const* mine = p->GetFactionTemplateEntry();
         float range = elite ? g_cfg.bountyRadius : g_cfg.huntRadius;
@@ -490,7 +490,7 @@ namespace
         {
             if ((anyFits && !n.fits) || std::any_of(out.begin(), out.end(), [&](Choice const& o) { return o.entry == n.s->entry; }))
                 continue;
-            if (++tries > 40 || !Reachable(p, n.s->map, n.s->x, n.s->y, n.s->z))
+            if (++tries > 40 || (loose ? !Suits(p, n.s->map, n.s->x, n.s->y) : !Reachable(p, n.s->map, n.s->x, n.s->y, n.s->z)))
                 continue;
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(n.s->entry);
             out.push_back({ n.s->entry, 0, t->Name, PlaceOf(n.s->map, n.s->x, n.s->y, n.s->z) });
@@ -617,7 +617,7 @@ namespace
     }
 
     // Places worth a look: other parts of the land around, named by the game's own area names, at a spawn there.
-    std::vector<Choice> ExploreChoices(Player* p)
+    std::vector<Choice> ExploreChoices(Player* p, bool loose = false)
     {
         uint32 here = g_at.area;
         std::vector<Spot> spots;
@@ -635,7 +635,8 @@ namespace
         {
             Spot const& s = spots[i];
             uint32 area = sMapMgr->GetAreaId(PHASEMASK_NORMAL, s.map, s.x, s.y, s.z);
-            if (!area || seen.count(area) || AreaName(area).empty() || !Reachable(p, s.map, s.x, s.y, s.z))
+            if (!area || seen.count(area) || AreaName(area).empty() ||
+                (loose ? !Suits(p, s.map, s.x, s.y) : !Reachable(p, s.map, s.x, s.y, s.z)))
                 continue;
             seen.insert(area);
             Choice c;
@@ -2403,8 +2404,16 @@ namespace
         std::vector<Choice> kinds[J_TYPES] = { VisitChoices(p, gt->Entry), prey, GatherChoices(prey),
                                                p->GetLevel() >= g_cfg.bountyMinLevel ? HuntChoices(p, true) : std::vector<Choice>(),
                                                ExploreChoices(p), DungeonChoices(p), PvpChoices(p) };
+        // inside a city the way out often fails the path check: after a message, look again without it
+        if (jp.lastType == J_TALK && kinds[J_KILL].empty() && kinds[J_COLLECT].empty() && kinds[J_EXPLORE].empty())
+        {
+            kinds[J_KILL] = HuntChoices(p, false, true);
+            kinds[J_COLLECT] = GatherChoices(kinds[J_KILL]);
+            kinds[J_EXPLORE] = ExploreChoices(p, true);
+        }
         // after a message, a different kind of work: the journey should not be a postal round
-        if (jp.lastType == J_TALK && (!kinds[J_KILL].empty() || !kinds[J_COLLECT].empty()))
+        if (jp.lastType == J_TALK && (!kinds[J_KILL].empty() || !kinds[J_COLLECT].empty() || !kinds[J_EXPLORE].empty() ||
+                                      !kinds[J_DUNGEON].empty()))
             kinds[J_TALK].clear();
         for (auto& k : kinds)   // not the same person, creature, thing or place again soon
         {
