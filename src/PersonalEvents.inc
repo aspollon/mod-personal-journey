@@ -251,7 +251,8 @@
                 bool service = c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) || c->HasNpcFlag(UNIT_NPC_FLAG_VENDOR_MASK) ||
                                c->HasNpcFlag(UNIT_NPC_FLAG_INNKEEPER) || c->HasNpcFlag(UNIT_NPC_FLAG_FLIGHTMASTER) ||
                                c->HasNpcFlag(UNIT_NPC_FLAG_TRAINER);
-                if (service)
+                // indoors (Anvilmar's hall under the mountain) a village has no square to fight on
+                if (service && c->IsOutdoors())
                 {
                     s.tx += c->GetPositionX();
                     s.ty += c->GetPositionY();
@@ -492,8 +493,29 @@
         for (Group const& g : s.groups)
             if (Lower(g.key) == Lower(foe) || (!band && Lower(foe).find(Lower(g.key)) != std::string::npos))
                 band = &g;
-        if (!band && !s.groups.empty())
-            band = &s.groups[Rand(0, s.groups.size() - 1)];
+        // "the Frostmane" for Frostmane Troll: a longer word of the band's name in the foe or in the story
+        auto mentions = [](std::string const& hay, Group const& g)
+        {
+            std::istringstream words(Lower(g.key));
+            for (std::string w; words >> w;)
+                if (w.size() >= 4 && hay.find(w.size() >= 5 ? w.substr(0, w.size() - 1) : w) != std::string::npos)
+                    return true;
+            return false;
+        };
+        for (Group const& g : s.groups)
+            if (!band && mentions(Lower(foe), g))
+                band = &g;
+        for (Group const& g : s.groups)
+            if (!band && mentions(Lower(e.title + " " + e.text + " " + e.objective), g))
+                band = &g;
+        // a story about one band must not send another: then no event at all
+        if (!band && (kind == E_RAID || kind == E_CHAMPION || kind == E_RESCUE))
+        {
+            LOG_INFO("module", "Personal Journey: event dropped - the story's foe \"{}\" is none of the creatures here.", foe);
+            g_events.erase(it);
+            g_evSurvey.erase(sv);
+            return;
+        }
         if ((kind == E_RAID && (!band || !s.townFolk)) || ((kind == E_CHAMPION || kind == E_RESCUE) && !band) ||
             ((kind == E_LOST || kind == E_RESCUE || kind == E_FEAST) && s.citizens.empty()) || (kind == E_FEAST && !s.townFolk) ||
             (kind == E_WORLDBOSS && !e.leader) || kind == E_TYPES)
@@ -511,12 +533,35 @@
             e.foes = band->entries;
             e.foeName = band->key;
             e.wild = band->wild;
-            // they come from where they live, stopping short of the village
+            // they come from where they live, stopping short of the village, on open ground in sight of it:
+            // a point straight out could lie in the rock of a hill or inside a building
             float dx = band->x - e.cx, dy = band->y - e.cy, d = std::max(1.0f, std::hypot(dx, dy));
-            float out = kind == E_RAID ? 70.0f : std::min(d, 120.0f);
-            e.sx = e.cx + dx / d * out;
-            e.sy = e.cy + dy / d * out;
-            e.sz = e.cz;
+            float want = kind == E_RAID ? 70.0f : std::min(d, 120.0f);
+            float base = std::atan2(dy, dx);
+            bool found = false;
+            for (float out : { want, want * 0.75f, want * 0.5f })
+            {
+                for (float turn : { 0.0f, 0.5f, -0.5f, 1.0f, -1.0f })
+                {
+                    float x = e.cx + std::cos(base + turn) * out, y = e.cy + std::sin(base + turn) * out;
+                    float h = m->GetHeight(PHASEMASK_NORMAL, x, y, e.cz + 20.0f, true, 60.0f);
+                    if (h <= INVALID_HEIGHT || std::abs(h - e.cz) > 25.0f ||
+                        !m->isInLineOfSight(e.cx, e.cy, e.cz + 2.0f, x, y, h + 2.0f, PHASEMASK_NORMAL, LINEOFSIGHT_ALL_CHECKS,
+                                            VMAP::ModelIgnoreFlags::Nothing))
+                        continue;
+                    e.sx = x; e.sy = y; e.sz = h;
+                    found = true;
+                    break;
+                }
+                if (found)
+                    break;
+            }
+            if (!found)   // nowhere in sight: where the band itself lives
+            {
+                e.sx = band->x;
+                e.sy = band->y;
+                e.sz = e.cz;
+            }
             if (kind != E_WORLDBOSS)
                 e.leader = LeaderFor(*band, level);
         }
