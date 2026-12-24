@@ -3429,6 +3429,7 @@ public:
             { "decline", HandleDecline, SEC_PLAYER, Console::No },
             { "choose", HandleChoose, SEC_PLAYER, Console::No },
             { "saga",   HandleSaga,   SEC_PLAYER, Console::No },
+            { "replan", HandleReplan, SEC_PLAYER, Console::No },
         };
         static ChatCommandTable root = { { "journey", journey } };
         return root;
@@ -3541,6 +3542,34 @@ public:
         if (!s.question.empty())
             handler->SendSysMessage("|cffe6c35c[Journey]|r A choice waits: " + s.question + " (.journey choose 1: " + s.optA +
                                     ", .journey choose 2: " + s.optB + ")");
+        return true;
+    }
+
+    // A saga planned before its acts were tied to the real world (or one the hero dislikes): plan it again from here.
+    static bool HandleReplan(ChatHandler* handler)
+    {
+        Player* p = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (!p || !g_cfg.enabled || !g_sc.on)
+            return true;
+        Saga& s = g_sagas[p->GetGUID().GetCounter()];
+        if (s.planning || s.deciding)
+        {
+            handler->SendSysMessage("|cffe6c35c[Journey]|r Your saga is being written right now; try again in a moment.");
+            return true;
+        }
+        s.title.clear();
+        s.thread.clear();
+        s.acts.clear();
+        s.question.clear();
+        s.actNo = 1;
+        s.actLen = 0;
+        s.mains = 0;
+        s.written = 0;
+        s.climaxTitle.clear();
+        s.retryAt = 0;
+        SaveSaga(p->GetGUID().GetCounter(), s);
+        PlanSaga(p, s);
+        handler->SendSysMessage("|cffe6c35c[Journey]|r A new saga is being written for you; your deeds so far stay remembered.");
         return true;
     }
 
