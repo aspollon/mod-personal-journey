@@ -2536,6 +2536,7 @@ namespace
         jp.offerY = at ? at->GetPositionY() : p->GetPositionY();
         jp.lastGiver = q.giver;
         Apply(p, jp.q);
+        LOG_INFO("module", "Personal Journey: {} offers {} \"{}\".", jp.pGiverName, p->GetName(), q.title);
         if (jp.pQuiet)
             return;
         ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + jp.pGiverName + " has something to ask of you.");
@@ -2714,7 +2715,8 @@ namespace
             std::string again = jp.pPrompt + "Your last answer could not be used. Reply with the JSON object only, every"
                                              " field filled - and tell of the creatures,"
                                              " people or places listed above by their names, no others; each speaker says I, never their own name.\n";
-            if (CoaChatBridge::GenerateJson(again, g_cfg.maxTokens, QuestSchema, [guid, gen](bool ok2, std::string const& t2)
+            // the realm's next model first: the one that just wrote garbage would likely do it again
+            if (CoaChatBridge::GenerateJsonElsewhere(again, g_cfg.maxTokens, QuestSchema, [guid, gen](bool ok2, std::string const& t2)
                 {
                     std::lock_guard<std::mutex> lock(g_doneLock);
                     g_done.push_back({ guid, gen, ok2, t2 });

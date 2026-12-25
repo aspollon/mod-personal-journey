@@ -142,6 +142,22 @@ namespace CoaChatBridge
             return fn(prompt, maxTokens, schema, std::move(done));
         return Generate(prompt, maxTokens, std::move(done));   // an older chat module: plain text
     }
+    // The same, asked of the next model in the realm's list first: a second try after the first model wrote garbage.
+    inline GenerateJsonFn& JsonGeneratorElsewhere()
+    {
+        static GenerateJsonFn fn;
+        return fn;
+    }
+
+    inline bool GenerateJsonElsewhere(std::string const& prompt, uint32_t maxTokens, std::string const& schema,
+                                      std::function<void(bool ok, std::string const& text)> done)
+    {
+        GenerateJsonFn& fn = JsonGeneratorElsewhere();
+        if (fn)
+            return fn(prompt, maxTokens, schema, std::move(done));
+        return GenerateJson(prompt, maxTokens, schema, std::move(done));
+    }
+
     // ---- the world's memory (mod-ollama-chat-coa keeps it) -----------------------------------------------------
 
     // Something the world may remember of a player, said in the third person, past tense ("Chris drove the troggs
