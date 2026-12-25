@@ -48,6 +48,12 @@ words and names two ways to meet it, each a different kind of work (hunt the bea
 help). You pick one in the choice window, and the task is written from that pick. The pick is remembered by the saga
 and by the people around.
 
+**Favours.** Someone you talk with (mod-ollama-chat-coa) may ask you for help, but only with something that is really
+around: creatures to hunt, things to gather, people to bring word to, places to scout. While the saga's task is in hand,
+the request becomes a favour beside it (`PersonalJourney.SideTasks.Max`, 2 at once). Favours stand under their own
+header in the quest log ("Favours", the saga's task under "Saga"), never move the saga on, and the one who asked
+remembers them and thinks better of you.
+
 **Choices in the saga.** When an act ends, and now and then when you hand a task in, the saga asks a choice of weight.
 It first tells the scene that leads to it; news that comes in between is told by the one you hand the task to, never as
 something you are supposed to have lived through.

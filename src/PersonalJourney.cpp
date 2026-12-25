@@ -92,6 +92,7 @@ namespace
         float talkMax = 2500.0f;
         uint32 declineSeconds = 60;
         uint32 offerSeconds = 900;
+        uint32 maxSides = 2;            // favours asked in talks, beside the saga's task
         uint32 moneyPerLevel = 40;
         uint32 maxTokens = 2000;
         uint32 travelChance = 10;       // percent: a task sends the hero to someone in another land
@@ -130,6 +131,9 @@ namespace
         Origin endAt;                // where the one who takes it back stands (the next task is written for there)
         std::vector<QuestPOI> poi;   // where the map shows it; worked out again on every Apply
         std::vector<uint32> rewards; // the three items to choose from
+        bool side = false;           // a favour asked in a talk: beside the saga, never part of it
+        bool taken = false;          // a favour: accepted (an offer not taken lapses)
+        time_t offeredAt = 0;
     };
 
     struct JPlayer
@@ -169,6 +173,10 @@ namespace
         uint32 zoneStreak = 0, lastZone = 0;   // tasks done in a row in one zone (not saved)
         bool pTravel = false;           // the task being written is a journey
         bool pNamed = true;             // the giver was told the hero's name: otherwise no $N in their words
+        bool pSide = false;             // this copy plans a favour, not the saga's next task
+        std::vector<JQuest> sides;      // favours on offer or in hand
+        std::map<uint32, std::shared_ptr<JPlayer>> sidesWritten;   // favours being written, by generation (high bit set)
+        uint32 sideSerial = 0;
         time_t takePrepAt = 0;          // handed in: the prepared task is offered on the next tick          // answers in a row that could not be used: the wait grows
         bool prepReady = false, prepOk = false;
         std::string prepText;
@@ -239,7 +247,8 @@ namespace
             RequestItemsText = j.progress;
             OfferRewardText = j.done;
             CompletedText.clear();
-            ZoneOrSort = int32(j.zone);
+            // the log's headers: the saga's task under "Epic", favours under "Reputation" (the add-on names them)
+            ZoneOrSort = j.side ? -int32(QUEST_SORT_REPUTATION) : -int32(QUEST_SORT_EPIC);
             RewardMoney = money;
             RewardMoneyDifficulty = 0;
         }
@@ -2285,6 +2294,8 @@ namespace
                                   q.target3, q.count3, jp.arcGiver, jp.arcStep, jp.arcLen, recent);
     }
 
+    void LoadSides(Player* p, JPlayer& jp);
+
     void Load(Player* p)
     {
         ObjectGuid::LowType guid = p->GetGUID().GetCounter();
@@ -2339,6 +2350,7 @@ namespace
         }
         else
             jp.q = JQuest();
+        LoadSides(p, jp);
         jp.nextTry = GameTime::GetGameTime().count() + 5;
     }
 
@@ -2382,6 +2394,18 @@ namespace
         if (!jp.pNamed)
             for (std::string* line : { &q.greeting, &q.text, &q.objective, &q.progress, &q.done })
                 Unnamed(*line);
+        if (jp.pSide)   // a favour from a talk: beside the saga's task, on the hero's own record
+        {
+            auto real = g_players.find(p->GetGUID().GetCounter());
+            if (real == g_players.end())
+                return;
+            q.side = true;
+            q.offeredAt = GameTime::GetGameTime().count();
+            real->second.sides.push_back(q);
+            Apply(p, real->second.sides.back());
+            ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + jp.pGiverName + " asks a favour of you.");
+            return;
+        }
         jp.q = q;
         jp.state = S_OFFERED;
         jp.offeredAt = GameTime::GetGameTime().count();
@@ -2730,10 +2754,10 @@ namespace
         jp.pWayChoices.clear();
         jp.wayStage = 0;
         jp.wayStory.clear();
-        jp.pRole = g_sc.on ? SagaRole(p) : 0;
-        if (g_sc.on && !jp.pRole)
+        jp.pRole = g_sc.on && !jp.pSide ? SagaRole(p) : 0;
+        if (g_sc.on && !jp.pRole && !jp.pSide)
             return "";   // the saga is still being planned, or the hero has a choice to make
-        if (!g_sc.on && !jp.arcLen && Rand(1, 100) <= g_cfg.arcChance)
+        if (!g_sc.on && !jp.pSide && !jp.arcLen && Rand(1, 100) <= g_cfg.arcChance)
         {
             jp.arcGiver = gt->Entry;
             jp.arcLen = 1;
@@ -2853,8 +2877,8 @@ namespace
         jp.pGiverGuid = giverGuid;
         jp.pAt = g_at;
         jp.pChoices = kinds[type];
-        jp.pHeirloom = (g_cfg.heirloomEvery && (jp.finished + 1) % g_cfg.heirloomEvery == 0) ||
-                       (type == J_BOUNTY && g_cfg.heirloomBountyPct && Rand(1, 100) <= g_cfg.heirloomBountyPct);
+        jp.pHeirloom = !jp.pSide && ((g_cfg.heirloomEvery && (jp.finished + 1) % g_cfg.heirloomEvery == 0) ||
+                       (type == J_BOUNTY && g_cfg.heirloomBountyPct && Rand(1, 100) <= g_cfg.heirloomBountyPct));
         if (jp.pHeirloom && !PickHeirloom(p))
             jp.pHeirloom = false;   // nothing left that fits him: an ordinary chapter
         // now and then two ways: another kind of work beside this one (hunting and gathering the same beasts is no choice)
@@ -2989,6 +3013,115 @@ namespace
             jp.prepReady = true;   // no model now: the plain wording, at once
             jp.prepOk = false;
         }
+    }
+
+    // ---- favours: tasks asked in a talk, beside the saga ------------------------------------------------------
+
+    JQuest* SideOf(JPlayer& jp, uint32 shell)
+    {
+        for (JQuest& q : jp.sides)
+            if (q.shell == shell)
+                return &q;
+        return nullptr;
+    }
+
+    void SaveSides(ObjectGuid::LowType guid, JPlayer const& jp)
+    {
+        CharacterDatabase.Execute("DELETE FROM `character_personal_journey_side` WHERE `guid` = {}", guid);
+        for (JQuest const& q : jp.sides)
+        {
+            if (!q.taken)
+                continue;   // an offer not taken is not kept over a logout
+            std::string rewards;
+            for (uint32 r : q.rewards)
+                rewards += (rewards.empty() ? "" : ",") + std::to_string(r);
+            CharacterDatabase.Execute("INSERT INTO `character_personal_journey_side` (`guid`, `shell`, `type`, `giver`, `ender`, `target`, "
+                                      "`count`, `target2`, `count2`, `target3`, `count3`, `tx`, `ty`, `tz`, `title`, `text`, `objective`, "
+                                      "`progress`, `done`, `rewards`, `giver_key`, `giver_name`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, "
+                                      "{}, {}, {}, {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}')",
+                                      guid, q.shell, q.type, q.giver, q.ender, q.target, q.count, q.target2, q.count2, q.target3,
+                                      q.count3, q.tx, q.ty, q.tz, Esc(q.title), Esc(q.text), Esc(q.objective), Esc(q.progress),
+                                      Esc(q.done), rewards, Esc(q.giverKey), Esc(q.giverName));
+        }
+    }
+
+    void LoadSides(Player* p, JPlayer& jp)
+    {
+        ObjectGuid::LowType guid = p->GetGUID().GetCounter();
+        QueryResult r = CharacterDatabase.Query("SELECT `shell`, `type`, `giver`, `ender`, `target`, `count`, `target2`, `count2`, "
+                                                "`target3`, `count3`, `tx`, `ty`, `tz`, `title`, `text`, `objective`, `progress`, "
+                                                "`done`, `rewards`, `giver_key`, `giver_name` FROM `character_personal_journey_side` "
+                                                "WHERE `guid` = {}", guid);
+        if (!r)
+            return;
+        do
+        {
+            Field* f = r->Fetch();
+            JQuest q;
+            q.side = q.taken = true;
+            q.shell = f[0].Get<uint32>(); q.type = f[1].Get<uint8>(); q.giver = f[2].Get<uint32>(); q.ender = f[3].Get<uint32>();
+            q.target = f[4].Get<uint32>(); q.count = f[5].Get<uint32>(); q.target2 = f[6].Get<uint32>(); q.count2 = f[7].Get<uint32>();
+            q.target3 = f[8].Get<uint32>(); q.count3 = f[9].Get<uint32>();
+            q.tx = f[10].Get<float>(); q.ty = f[11].Get<float>(); q.tz = f[12].Get<float>();
+            q.title = f[13].Get<std::string>(); q.text = f[14].Get<std::string>(); q.objective = f[15].Get<std::string>();
+            q.progress = f[16].Get<std::string>(); q.done = f[17].Get<std::string>();
+            std::istringstream rw(f[18].Get<std::string>());
+            for (std::string x; std::getline(rw, x, ',');)
+                if (uint32 id = uint32(std::strtoul(x.c_str(), nullptr, 10)); id && sObjectMgr->GetItemTemplate(id))
+                    q.rewards.push_back(id);
+            q.giverKey = f[19].Get<std::string>(); q.giverName = f[20].Get<std::string>();
+            auto owner = g_shellOwner.find(q.shell);
+            if ((owner == g_shellOwner.end() || owner->second == guid) && p->GetQuestStatus(q.shell) != QUEST_STATUS_NONE)
+            {
+                jp.sides.push_back(q);
+                Apply(p, jp.sides.back());
+            }
+        } while (r->NextRow());
+    }
+
+    // one favour let go: its shell goes back
+    void ReleaseSide(JPlayer& jp, ObjectGuid::LowType owner, uint32 shell)
+    {
+        g_shellOwner.erase(shell);
+        Drop(shell, owner);
+        jp.sides.erase(std::remove_if(jp.sides.begin(), jp.sides.end(), [shell](JQuest const& q) { return q.shell == shell; }),
+                       jp.sides.end());
+    }
+
+    uint32 SidesInUse(JPlayer const& jp) { return uint32(jp.sides.size() + jp.sidesWritten.size()); }
+
+    // A favour asked in a talk while the saga's task is in hand: written on a copy of the hero, offered beside it.
+    bool StartSide(Player* p, JPlayer& jp, Creature* giver, uint8 want, std::string const& ask)
+    {
+        auto tmp = std::make_shared<JPlayer>(jp);
+        tmp->sides.clear();
+        tmp->sidesWritten.clear();
+        tmp->prep.reset();
+        tmp->pSide = true;
+        tmp->q = JQuest();
+        tmp->state = S_NONE;
+        tmp->pWant = want;
+        tmp->pAsk = ask.substr(0, 200);
+        MakeGiver(giver);
+        g_at = OriginAt(giver->GetMapId(), giver->GetPositionX(), giver->GetPositionY(), giver->GetPositionZ());
+        std::string prompt = Plan(p, *tmp, giver->GetCreatureTemplate(), CoaChatBridge::NpcName(giver), giver->GetGUID());
+        if (prompt.empty())
+            return false;
+        tmp->pRetried = true;   // a favour that comes out broken is let go, not tried again on the saga's line
+        uint32 gen = 0x80000000u | (++jp.sideSerial & 0x7FFFFFFFu);
+        jp.sidesWritten[gen] = tmp;
+        ObjectGuid::LowType guid = p->GetGUID().GetCounter();
+        if (!CoaChatBridge::GenerateJson(prompt, g_cfg.maxTokens, QuestSchema, [guid, gen](bool ok, std::string const& text)
+            {
+                std::lock_guard<std::mutex> lock(g_doneLock);
+                g_done.push_back({ guid, gen, ok, text });
+            }))
+        {
+            jp.sidesWritten.erase(gen);
+            return false;
+        }
+        LOG_INFO("module", "Personal Journey: {} asked {} a favour in a talk: {}", giver->GetName(), p->GetName(), ask);
+        return true;
     }
 
     // the task prompt in pPrompt goes to the model; its answer comes back to Finish
@@ -3178,6 +3311,19 @@ namespace
         {
             auto it = g_players.find(d.guid);
             Player* p = ObjectAccessor::FindPlayerByLowGUID(d.guid);
+            if (d.genId & 0x80000000u)   // a favour
+            {
+                if (it == g_players.end())
+                    continue;
+                auto w = it->second.sidesWritten.find(d.genId);
+                if (w == it->second.sidesWritten.end())
+                    continue;
+                std::shared_ptr<JPlayer> tmp = w->second;
+                it->second.sidesWritten.erase(w);
+                if (p && p->IsInWorld())
+                    Finish(p, *tmp, d.ok, d.text);   // Offer puts it among the hero's favours
+                continue;
+            }
             if (it != g_players.end() && it->second.prep && d.genId == it->second.prepGen)
             {
                 it->second.prepReady = true;   // kept until the task in hand is handed in
@@ -3227,6 +3373,12 @@ namespace
             }
             if (jp.state == S_ACTIVE)
                 EventChance(p, jp);
+            for (size_t i = jp.sides.size(); i-- > 0;)   // a favour not taken lapses like any offer
+                if (!jp.sides[i].taken && now - jp.sides[i].offeredAt > time_t(g_cfg.offerSeconds))
+                {
+                    ReleaseSide(jp, guid, jp.sides[i].shell);
+                    PlayerAccess::Marks(p);
+                }
             if (jp.state == S_CHOOSING)
             {
                 bool away = p->GetMapId() != jp.offerMap || p->GetDistance2d(jp.offerX, jp.offerY) > 150.0f;
@@ -3519,6 +3671,7 @@ namespace
         g_cfg.talkMax = sConfigMgr->GetOption<float>("PersonalJourney.Range.Visit", 2500.0f);
         g_cfg.declineSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.DeclineCooldown", 60);
         g_cfg.offerSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.OfferLifetime", 900);
+        g_cfg.maxSides = std::min<uint32>(5, sConfigMgr->GetOption<uint32>("PersonalJourney.SideTasks.Max", 2));
         g_cfg.moneyPerLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.CopperPerLevel", 40);
         g_cfg.maxTokens = sConfigMgr->GetOption<uint32>("PersonalJourney.Writer.MaxTokens", 2000);
         g_cfg.plainWording = sConfigMgr->GetOption<bool>("PersonalJourney.PlainWording", false);
@@ -3585,12 +3738,14 @@ namespace
         if (!p || !giver || !p->GetSession() || p->GetSession()->IsBot())
             return false;
         auto it = g_players.find(p->GetGUID().GetCounter());
-        if (it == g_players.end() || !it->second.enabled || it->second.state != S_NONE)
+        if (it == g_players.end() || !it->second.enabled)
             return false;
         JPlayer& jp = it->second;
         uint8 want = kind.find("hunt") != std::string::npos ? J_KILL : kind.find("gather") != std::string::npos ? J_COLLECT :
                      kind.find("deliver") != std::string::npos ? J_TALK : kind.find("scout") != std::string::npos ? J_EXPLORE :
                      kind.find("bounty") != std::string::npos ? J_BOUNTY : 255;
+        if (jp.state != S_NONE)   // the saga's task is in hand: a favour beside it, while there is room
+            return SidesInUse(jp) < g_cfg.maxSides && StartSide(p, jp, giver, want, ask);
         MakeGiver(giver);   // anyone may ask for help
         jp.prep.reset();
         jp.prepReady = false;
@@ -3627,8 +3782,8 @@ public:
         CoaChatBridge::TaskReadier() = [](Player* p)
         {
             auto it = p ? g_players.find(p->GetGUID().GetCounter()) : g_players.end();
-            return it != g_players.end() && it->second.enabled && it->second.state == S_NONE && p->GetSession() &&
-                   !p->GetSession()->IsBot();
+            return it != g_players.end() && it->second.enabled && p->GetSession() && !p->GetSession()->IsBot() &&
+                   (it->second.state == S_NONE || SidesInUse(it->second) < g_cfg.maxSides);
         };
     }
 
@@ -3725,6 +3880,17 @@ public:
         }
         else
             Release(it->second, it->first);
+        for (JQuest const& q : it->second.sides)   // favours in hand stay his, offers go back
+        {
+            auto l = g_lent.find(q.shell);
+            if (q.taken && (l == g_lent.end() || l->second.holders.size() <= 1))
+                Relate(q.giver, q.ender, q.shell, false);
+            else if (!q.taken)
+            {
+                g_shellOwner.erase(q.shell);
+                Drop(q.shell, it->first);
+            }
+        }
         g_players.erase(it);
         g_sagas.erase(player->GetGUID().GetCounter());
     }
@@ -3735,6 +3901,7 @@ public:
             it = it->second == guid.GetCounter() ? g_shellOwner.erase(it) : std::next(it);
         CharacterDatabase.Execute("DELETE FROM `character_personal_journey` WHERE `guid` = {}", guid.GetCounter());
         CharacterDatabase.Execute("DELETE FROM `character_personal_journey_saga` WHERE `guid` = {}", guid.GetCounter());
+        CharacterDatabase.Execute("DELETE FROM `character_personal_journey_side` WHERE `guid` = {}", guid.GetCounter());
     }
 
     bool OnPlayerCanTakeQuest(Player const* player, Quest const* quest) override
@@ -3759,6 +3926,13 @@ public:
         if (!IsShell(quest->GetQuestId()))
             return;
         auto it = g_players.find(player->GetGUID().GetCounter());
+        if (it != g_players.end())
+            if (JQuest* side = SideOf(it->second, quest->GetQuestId()))
+            {
+                side->taken = true;
+                SaveSides(it->first, it->second);
+                return;
+            }
         if (it == g_players.end() || it->second.q.shell != quest->GetQuestId())
         {
             auto l = g_lent.find(quest->GetQuestId());   // a party member took the owner's task
@@ -3786,6 +3960,13 @@ public:
         if (!IsShell(questId))
             return;
         auto it = g_players.find(player->GetGUID().GetCounter());
+        if (it != g_players.end() && SideOf(it->second, questId))   // a favour dropped: nothing more to it
+        {
+            ReleaseSide(it->second, it->first, questId);
+            SaveSides(it->first, it->second);
+            PlayerAccess::Marks(player);
+            return;
+        }
         if (it == g_players.end() || it->second.q.shell != questId)
         {
             Drop(questId, player->GetGUID().GetCounter());
@@ -3810,6 +3991,24 @@ public:
         if (!IsShell(quest->GetQuestId()))
             return;
         auto it = g_players.find(player->GetGUID().GetCounter());
+        if (it != g_players.end())
+            if (JQuest* side = SideOf(it->second, quest->GetQuestId()))
+            {
+                // a favour done: the one who asked remembers it and thinks better of the hero; the saga goes on untouched
+                JQuest q = *side;
+                CreatureTemplate const* gt = sObjectMgr->GetCreatureTemplate(q.giver);
+                std::string const whom = !q.giverName.empty() ? q.giverName : gt ? gt->Name : std::string("someone");
+                std::string const deed = std::string(player->GetName()) + " did " + whom + " a favour in " +
+                                         AreaName(player->GetZoneId()) + ": \"" + q.title + "\" - " + q.objective;
+                if (!q.giverKey.empty())
+                    CoaChatBridge::RecordPartner(player, q.giverKey, deed, 3);
+                else
+                    CoaChatBridge::Record(player, q.giver, deed, 3);
+                PersonalLetters_TaskDone(player, q.giver, q.giverKey, whom, q.title, q.objective);
+                ReleaseSide(it->second, it->first, q.shell);
+                SaveSides(it->first, it->second);
+                return;
+            }
         if (it == g_players.end() || it->second.q.shell != quest->GetQuestId())
         {
             Drop(quest->GetQuestId(), player->GetGUID().GetCounter());
@@ -3875,7 +4074,9 @@ public:
             return;
         QuestXPEntry const* row = sQuestXPStore.LookupEntry(player->GetLevel());
         auto it = g_players.find(player->GetGUID().GetCounter());
-        uint8 type = it != g_players.end() && it->second.q.shell == quest->GetQuestId() ? it->second.q.type : ShellType(quest->GetQuestId());
+        JQuest const* side = it != g_players.end() ? SideOf(it->second, quest->GetQuestId()) : nullptr;
+        uint8 type = side ? side->type : it != g_players.end() && it->second.q.shell == quest->GetQuestId() ? it->second.q.type
+                                                                                                                 : ShellType(quest->GetQuestId());
         uint32 col = type == J_TALK || type == J_EXPLORE ? 4 : type == J_BOUNTY || type == J_DUNGEON || type == J_PVP ? 6 : 5;
         uint32 base = row ? row->Exp[col] : player->GetLevel() * 50;
         xp = base;
@@ -3965,9 +4166,21 @@ public:
     }
 
     // Decline in the quest window (the add-on sends it): the offer goes, and the giver thinks of another kind of task.
-    static bool HandleDecline(ChatHandler* handler)
+    static bool HandleDecline(ChatHandler* handler, Optional<Acore::ChatCommands::Tail> title)
     {
         JPlayer* jp = Of(handler);
+        // the quest window named which: a favour on offer goes, the saga's task stays
+        std::string const named = title ? std::string(*title) : std::string();
+        if (jp && !named.empty())
+            for (JQuest const& q : jp->sides)
+                if (!q.taken && q.title == named)
+                {
+                    Player* p = handler->GetSession()->GetPlayer();
+                    ReleaseSide(*jp, p->GetGUID().GetCounter(), q.shell);
+                    PlayerAccess::Marks(p);
+                    handler->SendSysMessage("|cffe6c35c[Journey]|r Not that favour, then.");
+                    return true;
+                }
         if (!jp || !jp->enabled || (jp->state != S_OFFERED && jp->state != S_PENDING))
             return true;
         Player* p = handler->GetSession()->GetPlayer();

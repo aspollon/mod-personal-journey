@@ -1,0 +1,26 @@
+-- Personal Journey: favours asked in a talk, held beside the saga's task (only those taken are kept).
+CREATE TABLE IF NOT EXISTS `character_personal_journey_side` (
+  `guid` INT UNSIGNED NOT NULL,
+  `shell` INT UNSIGNED NOT NULL,
+  `type` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  `giver` INT UNSIGNED NOT NULL DEFAULT 0,
+  `ender` INT UNSIGNED NOT NULL DEFAULT 0,
+  `target` INT UNSIGNED NOT NULL DEFAULT 0,
+  `count` INT UNSIGNED NOT NULL DEFAULT 0,
+  `target2` INT UNSIGNED NOT NULL DEFAULT 0,
+  `count2` INT UNSIGNED NOT NULL DEFAULT 0,
+  `target3` INT UNSIGNED NOT NULL DEFAULT 0,
+  `count3` INT UNSIGNED NOT NULL DEFAULT 0,
+  `tx` FLOAT NOT NULL DEFAULT 0,
+  `ty` FLOAT NOT NULL DEFAULT 0,
+  `tz` FLOAT NOT NULL DEFAULT 0,
+  `title` VARCHAR(100) NOT NULL DEFAULT '',
+  `text` TEXT,
+  `objective` TEXT,
+  `progress` TEXT,
+  `done` TEXT,
+  `rewards` VARCHAR(100) NOT NULL DEFAULT '',
+  `giver_key` VARCHAR(24) NOT NULL DEFAULT '',
+  `giver_name` VARCHAR(100) NOT NULL DEFAULT '',
+  PRIMARY KEY (`guid`, `shell`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

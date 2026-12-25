@@ -74,8 +74,29 @@ b:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
 -- Decline in the quest window turns a journey task down for good: the giver thinks of another kind of task
 if QuestFrameDeclineButton then
-  QuestFrameDeclineButton:HookScript("OnClick", function() if on then Command("decline") end end)
+  -- the title tells the realm which: a favour on offer, or the saga's task
+  QuestFrameDeclineButton:HookScript("OnClick", function() if on then Command("decline " .. (GetTitleText() or "")) end end)
 end
+
+-- The quest log's headers for journey tasks: the saga's under "Epic", favours under "Reputation" (sorts the client
+-- has); shown as "Saga" and "Favours". The saga's tasks are the realm's own, so no other quest is renamed while on.
+local HEADS = { Epic = "Saga", Episch = "Saga", Reputation = "Favours", Ruf = "Gefallen" }
+local function NameHeads()
+  if not on then return end
+  local buttons = QuestLogScrollFrame and QuestLogScrollFrame.buttons
+  if not buttons then   -- an older quest log: numbered rows
+    buttons = {}
+    for i = 1, QUESTS_DISPLAYED or 6 do buttons[i] = _G["QuestLogTitle" .. i] end
+  end
+  for _, button in ipairs(buttons) do
+    local id = button and button:IsShown() and button:GetID()
+    if id and id > 0 then
+      local title, _, _, _, isHeader = GetQuestLogTitle(id)
+      if isHeader and title and HEADS[title] then button:SetText(HEADS[title]) end
+    end
+  end
+end
+if QuestLog_Update then hooksecurefunc("QuestLog_Update", NameHeads) end
 
 -- Journey texts read aloud when the quest window opens, through Companion Voice, in the voice of the speaker's people
 local titles, looks, speaking = {}, {}, false

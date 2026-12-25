@@ -248,6 +248,16 @@ PersonalJourney.Travel.After = 5
 PersonalJourney.TwoWays.Chance = 35
 
 #
+#    PersonalJourney.SideTasks.Max
+#        Description: Favours: when someone in a talk (mod-ollama-chat-coa) asks the hero for help while the saga's
+#                     task is in hand, the request becomes a favour beside it, up to this many at once. They stand
+#                     under their own header in the quest log ("Favours", the saga's under "Saga"), never move the
+#                     saga on, and the one who asked remembers them. 0: no favours, talks hand out tasks only when
+#                     the hero has none.
+#        Default:     2
+PersonalJourney.SideTasks.Max = 2
+
+#
 #    PersonalJourney.Journal.Enable
 #    PersonalJourney.Journal.Item
 #    PersonalJourney.Journal.NovelItem
