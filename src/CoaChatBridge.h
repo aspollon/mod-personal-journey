@@ -271,6 +271,51 @@ namespace CoaChatBridge
                 fn(p, what);
     }
 
+    // A townsperson's own name ("Brogan Stonehelm" for one of many Coldridge Mountaineers), or the creature's name;
+    // and the key the world's memory and standing keep them under ("s<spawn>" or "n<entry>").
+    using NpcNameFn = std::function<std::string(Creature const* c)>;
+    inline NpcNameFn& NpcNamer()
+    {
+        static NpcNameFn fn;
+        return fn;
+    }
+
+    inline NpcNameFn& NpcKeyer()
+    {
+        static NpcNameFn fn;
+        return fn;
+    }
+
+    // templates: this header only forward-declares Creature
+    template <class C>
+    inline std::string NpcName(C const* c)
+    {
+        NpcNameFn& fn = NpcNamer();
+        return fn && c ? fn(c) : (c ? std::string(c->GetName()) : std::string());
+    }
+
+    template <class C>
+    inline std::string NpcKey(C const* c)
+    {
+        NpcNameFn& fn = NpcKeyer();
+        return fn && c ? fn(c) : (c ? "n" + std::to_string(c->GetEntry()) : std::string());
+    }
+
+    // The player got to know a townsperson (a task from them): their own name shows from now on.
+    using NpcMetFn = std::function<void(Player* p, Creature const* c)>;
+    inline NpcMetFn& NpcMeeter()
+    {
+        static NpcMetFn fn;
+        return fn;
+    }
+
+    inline void NpcMet(Player* p, Creature const* c)
+    {
+        NpcMetFn& fn = NpcMeeter();
+        if (fn && p && c)
+            fn(p, c);
+    }
+
     // A conversation turned into a request: `giver` asked the player for help. `kind` is hunt, gather, deliver,
     // scout or bounty; `ask` what they need, in their words. The quest module writes it as a task from `giver`.
     // False when it cannot take one now (no journey, a task already on offer ...).

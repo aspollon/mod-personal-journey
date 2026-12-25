@@ -928,7 +928,8 @@ namespace
         std::ostringstream s;
         s << "You write one quest for a World of Warcraft roleplay server. Write in English, warm and in the world's own"
              " voice, no game terms like 'quest', 'level' or 'XP'.\n";
-        s << "Quest giver: " << giverName << (t->SubName.empty() ? "" : " <" + t->SubName + ">") << ", "
+        std::string const title = giverName != t->Name ? t->Name : t->SubName;   // a named townsperson: their kind is the title
+        s << "Quest giver: " << giverName << (title.empty() ? "" : " <" + title + ">") << ", "
           << RoleWord(RoleOf(t)) << ", in " << PlaceOf(g_at.map, g_at.x, g_at.y, g_at.z)
           << ".\n";
         ChrRacesEntry const* race = sChrRacesStore.LookupEntry(p->getRace());
@@ -949,7 +950,8 @@ namespace
         if (!known.empty())
             s << "What the quest giver knows of the hero (from their own dealings, or as told around here - let it colour the"
                  " words where it fits, as something heard if it is hearsay):\n" << known;
-        std::string const stand = CoaChatBridge::StandingLine(p, "n" + std::to_string(t->Entry));
+        Creature const* gc = ObjectAccessor::GetCreature(*p, jp.pGiverGuid);
+        std::string const stand = CoaChatBridge::StandingLine(p, gc ? CoaChatBridge::NpcKey(gc) : "n" + std::to_string(t->Entry));
         if (!stand.empty())
             s << "The quest giver toward the hero, for the quest text: " << stand << "\n";
         if (!jp.pAsk.empty())
@@ -2709,12 +2711,13 @@ namespace
         }
         g_at = OriginAt(giver->GetMapId(), giver->GetPositionX(), giver->GetPositionY(), giver->GetPositionZ());
         jp.q = JQuest();
-        std::string prompt = Plan(p, jp, giver->GetCreatureTemplate(), giver->GetName(), giver->GetGUID());
+        std::string prompt = Plan(p, jp, giver->GetCreatureTemplate(), CoaChatBridge::NpcName(giver), giver->GetGUID());
         if (prompt.empty())
         {
             jp.nextTry = now + g_cfg.scanSeconds * 3;
             return;
         }
+        CoaChatBridge::NpcMet(p, giver);
         jp.state = S_PENDING;
         uint32 gen = ++jp.genId;
         ObjectGuid::LowType guid = p->GetGUID().GetCounter();
@@ -2805,8 +2808,9 @@ namespace
         jp.declinedType = 255;
         jp.declinedTarget = 0;
         jp.pGiver = fut->pGiver;
-        jp.pGiverName = giver->GetName();
+        jp.pGiverName = CoaChatBridge::NpcName(giver);
         jp.pGiverGuid = giver->GetGUID();
+        CoaChatBridge::NpcMet(p, giver);   // a task from them: the hero knows their name now
         jp.pAt = fut->pAt;
         jp.pChoices = fut->pChoices;
         jp.pMixed = fut->pMixed;
