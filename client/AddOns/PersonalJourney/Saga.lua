@@ -2,7 +2,7 @@
 -- pieces, addon messages being short) and two ways; a click answers with .journey choose 1 or 2.
 local PREFIX = "PJ"
 
-local W, PAD = 520, 24
+local W, PAD = 580, 26
 local f = CreateFrame("Frame", "PersonalJourneyChoice", UIParent)
 f:SetSize(W, 190)
 f:SetPoint("CENTER", 0, 120)
@@ -29,8 +29,12 @@ local function Wrap(fs, width, s)
   return h
 end
 
-local text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-text:SetPoint("TOP", 0, -46)
+-- what happened (the scene the storyteller tells first), then the question itself in gold
+local scene = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+scene:SetJustifyH("LEFT")
+scene:SetJustifyV("TOP")
+scene:SetSpacing(2)
+local text = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 text:SetJustifyH("CENTER")
 text:SetJustifyV("TOP")
 
@@ -61,7 +65,19 @@ end
 local a, b = Way(1), Way(2)
 
 local function Show(q, optA, optB)
-  local y = 46 + Wrap(text, W - 2 * PAD, q) + 14
+  -- the realm sends "scene\n\nquestion"; an older one the question alone
+  local story, ask = q:match("^(.*)\n\n(.-)$")
+  if not story then story, ask = "", q end
+  local y = 48
+  scene:ClearAllPoints(); scene:SetPoint("TOP", f, "TOP", 0, -y)
+  if story ~= "" then
+    y = y + Wrap(scene, W - 2 * PAD, story) + 12
+    scene:Show()
+  else
+    scene:Hide()
+  end
+  text:ClearAllPoints(); text:SetPoint("TOP", f, "TOP", 0, -y)
+  y = y + Wrap(text, W - 2 * PAD, ask) + 14
   for _, w in ipairs({ { a, optA }, { b, optB } }) do
     local card, s = w[1], w[2]
     local h = math.max(34, Wrap(card.label, W - 2 * PAD - 48, s) + 20)

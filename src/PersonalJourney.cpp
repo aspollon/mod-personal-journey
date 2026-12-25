@@ -1669,9 +1669,16 @@ namespace
         R"("act2_title":{"type":"string"},"act2_goal":{"type":"string"},"act2_foe":{"type":"string"},"act2_where":{"type":"string"},)"
         R"("act3_title":{"type":"string"},"act3_goal":{"type":"string"},"act3_foe":{"type":"string"},"act3_where":{"type":"string"}},)"
         R"("required":["saga_title","thread","act1_title","act1_goal","act1_foe","act1_where"]})";
-    std::string const ChoiceSchema = R"({"type":"object","properties":{"question":{"type":"string"},"option_a":{"type":"string"},)"
-        R"("option_b":{"type":"string"},"faction_a":{"type":"string"},"faction_b":{"type":"string"}},)"
-        R"("required":["question","option_a","option_b"]})";
+    std::string const ChoiceSchema = R"({"type":"object","properties":{"scene":{"type":"string"},"question":{"type":"string"},)"
+        R"("option_a":{"type":"string"},"option_b":{"type":"string"},"faction_a":{"type":"string"},"faction_b":{"type":"string"}},)"
+        R"("required":["scene","question","option_a","option_b"]})";
+
+    // a choice is kept as "scene\n\nquestion" (one column): the question alone is its last paragraph
+    std::string AskOf(std::string const& kept)
+    {
+        size_t at = kept.rfind("\n\n");
+        return at == std::string::npos ? kept : kept.substr(at + 2);
+    }
 
     void SaveSaga(ObjectGuid::LowType guid, Saga const& s)
     {
@@ -1854,23 +1861,33 @@ namespace
           << s.title << "\": " << s.thread << "\n";
         if (!s.decisions.empty())
             o << "Choices the hero made before: " << Tail(s.decisions, 300) << "\n";
+        std::string area = AreaName(p->GetAreaId()), zone = AreaName(p->GetZoneId());
+        o << "Where the hero stands now: " << (area.empty() || area == zone ? zone : area + " in " + zone) << ".\n";
         if (mid)
-            o << "Act " << s.actNo << " is under way: \"" << done.title << "\" - " << done.goal << " The hero has just done this: "
+            o << "Act " << s.actNo << " is under way: \"" << done.title << "\" - " << done.goal << " The hero has just done this task: "
               << how << "\nDoes a real dilemma grow out of that deed, here and now (what to do with a prisoner, whom to tell,"
                  " which side to help, what to keep)? Only if it truly fits the story: otherwise reply with an empty question,"
                  " and the tale simply goes on.\nIf it fits, the hero must make a choice with weight, as in a good roleplaying"
-                 " game: two ways on, both understandable, each with a price. Write";
+                 " game: two ways on, both understandable, each with a price.\n";
         else
             o << "An act has just ended: \"" << done.title << "\" - " << done.goal << " The hero's last deed: " << how << "\n"
                  "Now the hero must make a choice with weight, as in a good roleplaying game: two ways on, both understandable,"
-                 " each with a price. Write the question as the hero hears it from someone in the story (two or three sentences,"
-             " no game terms). option_a and option_b: what the hero does, each in at most five words, in the imperative"
-             " (\"Spare the deserter\"). faction_a and faction_b: the name of a faction of Azeroth that would think better of"
-             " the hero for that way (Stormwind, Ironforge, Darnassus, Gnomeregan Exiles, Orgrimmar, Thunder Bluff, Undercity,"
-             " Darkspear Trolls, Argent Dawn, Cenarion Circle, Bloodsail Buccaneers, Ravenholdt ...), or empty. One JSON object.";
+                 " each with a price.\n";
+        // the player read only the task: a choice out of nowhere cannot be weighed (Chris, 25 Dec 2026)
+        o << "The player knows nothing but the task they just finished. So first tell the scene that leads to the choice, in"
+             " scene: five to eight sentences, speaking to the hero as \"you\". What happened while or right after they did that"
+             " task, tied to it and to the saga; who or what is before them now (who these people are, what they want, what they"
+             " have done); what each way would mean for them and for the story, but not how it ends. Only creatures, peoples"
+             " and places that exist in World of Warcraft; nothing the scene does not explain. No game terms.\n"
+             "question: the question itself as the hero hears it from someone in the scene, one or two sentences.\n"
+             "option_a and option_b: what the hero does, in the imperative, at most twelve words, clear enough to choose"
+             " without the scene (\"Let the troll scout go, so he warns his tribe\"). faction_a and faction_b: the name of a"
+             " faction of Azeroth that would think better of the hero for that way (Stormwind, Ironforge, Darnassus, Gnomeregan"
+             " Exiles, Orgrimmar, Thunder Bluff, Undercity, Darkspear Trolls, Argent Dawn, Cenarion Circle, Bloodsail Buccaneers,"
+             " Ravenholdt ...), or empty. One JSON object.";
         s.deciding = true;
         ObjectGuid::LowType guid = p->GetGUID().GetCounter();
-        if (!CoaChatBridge::GenerateJson(o.str(), 800, ChoiceSchema, [guid](bool ok, std::string const& text)
+        if (!CoaChatBridge::GenerateJson(o.str(), 1400, ChoiceSchema, [guid](bool ok, std::string const& text)
             {
                 std::lock_guard<std::mutex> lock(g_sagaLock);
                 g_sagaDone.push_back({ guid, true, ok, text });
@@ -1935,6 +1952,9 @@ namespace
             {
                 s.deciding = false;
                 s.question = JsonField(text, "question");
+                std::string scene = JsonField(text, "scene");
+                if (!s.question.empty() && scene.size() >= 40)
+                    s.question = scene + "\n\n" + s.question;
                 s.optA = JsonField(text, "option_a");
                 s.optB = JsonField(text, "option_b");
                 s.factionA = JsonField(text, "faction_a");
@@ -2111,7 +2131,7 @@ namespace
             return false;
         std::string chose = which == 1 ? s.optA : s.optB, other = which == 1 ? s.optB : s.optA;
         std::string favour = which == 1 ? s.factionA : s.factionB, spurned = which == 1 ? s.factionB : s.factionA;
-        s.decisions += "\n" + s.question.substr(0, 160) + " - chose: " + chose + " (not: " + other + ")";
+        s.decisions += "\n" + AskOf(s.question).substr(0, 160) + " - chose: " + chose + " (not: " + other + ")";
         if (uint32 f = FactionNamed(favour); f && g_sc.decisionRep)
             p->GetReputationMgr().ModifyReputation(sFactionStore.LookupEntry(f), float(g_sc.decisionRep));
         if (uint32 f = FactionNamed(spurned); f && g_sc.decisionRep && !Lower(spurned).empty() && Lower(spurned) != Lower(favour))
