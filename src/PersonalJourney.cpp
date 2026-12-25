@@ -1883,9 +1883,22 @@ namespace
         if (s.question.empty())
             return;
         s.remindAt = GameTime::GetGameTime().count() + 600;
-        // addon messages carry 255 bytes: the question goes in pieces, the options last
-        for (size_t at = 0; at < s.question.size(); at += 200)
-            Whisper(p, "PJ\tDECIDEQ\t" + s.question.substr(at, 200));
+        // addon messages carry 255 bytes: question and options go in pieces (never inside a UTF-8 character), then
+        // DECIDE; it still carries short options for an older add-on
+        auto pieces = [p](char const* tag, std::string const& text)
+        {
+            for (size_t at = 0; at < text.size();)
+            {
+                size_t n = std::min<size_t>(200, text.size() - at);
+                while (n > 1 && at + n < text.size() && (static_cast<unsigned char>(text[at + n]) & 0xC0) == 0x80)
+                    --n;
+                Whisper(p, std::string("PJ\t") + tag + "\t" + text.substr(at, n));
+                at += n;
+            }
+        };
+        pieces("DECIDEQ", s.question);
+        pieces("DECIDEA", s.optA);
+        pieces("DECIDEB", s.optB);
         Whisper(p, "PJ\tDECIDE\t" + s.optA.substr(0, 80) + "\t" + s.optB.substr(0, 80));
         ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r A choice: " + s.question + " |cffffd100.journey choose 1|r: "
                                                     + s.optA + ", |cffffd100.journey choose 2|r: " + s.optB + ".");

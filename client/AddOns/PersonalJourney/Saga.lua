@@ -2,8 +2,9 @@
 -- pieces, addon messages being short) and two ways; a click answers with .journey choose 1 or 2.
 local PREFIX = "PJ"
 
+local W, PAD = 520, 24
 local f = CreateFrame("Frame", "PersonalJourneyChoice", UIParent)
-f:SetSize(420, 190)
+f:SetSize(W, 190)
 f:SetPoint("CENTER", 0, 120)
 f:SetFrameStrata("DIALOG")
 f:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background", edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
@@ -20,25 +21,60 @@ local head = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 head:SetPoint("TOP", 0, -20)
 head:SetText("A Choice")
 
+-- a font string wraps only with a width and a height: measured after the text is set
+local function Wrap(fs, width, s)
+  fs:SetWidth(width); fs:SetHeight(1000); fs:SetText(s or "")
+  local h = math.ceil(fs:GetStringHeight()) + 2
+  fs:SetHeight(h)
+  return h
+end
+
 local text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-text:SetPoint("TOPLEFT", 24, -46)
-text:SetPoint("TOPRIGHT", -24, -46)
+text:SetPoint("TOP", 0, -46)
 text:SetJustifyH("CENTER")
 text:SetJustifyV("TOP")
 
-local function Way(x, n)
-  local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-  b:SetSize(176, 26)
-  b:SetPoint("BOTTOM", x, 20)
+-- each way is a card of its own under the question: its number, and its whole text over as many lines as it needs
+local function Way(n)
+  local b = CreateFrame("Button", nil, f)
+  b:SetWidth(W - 2 * PAD)
+  b:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+                  tile = true, tileSize = 16, edgeSize = 14, insets = { left = 4, right = 4, top = 4, bottom = 4 } })
+  b:SetBackdropColor(0.10, 0.07, 0.04, 0.9)
+  b:SetBackdropBorderColor(0.75, 0.6, 0.3, 1)
+  b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+  b.num = b:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  b.num:SetPoint("TOPLEFT", 12, -9)
+  b.num:SetText(n .. ".")
+  b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  b.label:SetPoint("TOPLEFT", 36, -10)
+  b.label:SetJustifyH("LEFT")
+  b.label:SetJustifyV("TOP")
   b:SetScript("OnClick", function()
     SendChatMessage(".journey choose " .. n, "SAY")
     f:Hide()
   end)
+  b:SetScript("OnEnter", function(self) self:SetBackdropBorderColor(1, 0.82, 0, 1) end)
+  b:SetScript("OnLeave", function(self) self:SetBackdropBorderColor(0.75, 0.6, 0.3, 1) end)
   return b
 end
-local a, b = Way(-92, 1), Way(92, 2)
+local a, b = Way(1), Way(2)
 
-local question = ""
+local function Show(q, optA, optB)
+  local y = 46 + Wrap(text, W - 2 * PAD, q) + 14
+  for _, w in ipairs({ { a, optA }, { b, optB } }) do
+    local card, s = w[1], w[2]
+    local h = math.max(34, Wrap(card.label, W - 2 * PAD - 48, s) + 20)
+    card:SetHeight(h)
+    card:ClearAllPoints(); card:SetPoint("TOP", f, "TOP", 0, -y)
+    y = y + h + 8
+  end
+  f:SetHeight(y + 14)
+  f:Show()
+  PlaySound("igQuestListOpen")
+end
+
+local question, wayA, wayB = "", "", ""
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("CHAT_MSG_ADDON")
 ev:SetScript("OnEvent", function(_, _, prefix, msg, _, sender)
@@ -51,15 +87,15 @@ ev:SetScript("OnEvent", function(_, _, prefix, msg, _, sender)
   end
   local part = msg:match("^DECIDEQ\t(.*)$")
   if part then question = question .. part return end
+  part = msg:match("^DECIDEA\t(.*)$")
+  if part then wayA = wayA .. part return end
+  part = msg:match("^DECIDEB\t(.*)$")
+  if part then wayB = wayB .. part return end
   local optA, optB = msg:match("^DECIDE\t([^\t]*)\t(.*)$")
   if optA then
-    text:SetText(question)
-    a:SetText(optA)
-    b:SetText(optB)
-    f:SetHeight(math.max(150, text:GetStringHeight() + 110))
-    question = ""
-    f:Show()
-    PlaySound("igQuestListOpen")
+    -- whole options came in pieces; an older realm sends only the short ones here
+    Show(question, wayA ~= "" and wayA or optA, wayB ~= "" and wayB or optB)
+    question, wayA, wayB = "", "", ""
   elseif msg == "DECIDED" then
     f:Hide()
   end
