@@ -92,7 +92,16 @@ local function NameHeads()
     local id = button and button:IsShown() and button:GetID()
     if id and id > 0 then
       local title, _, _, _, isHeader = GetQuestLogTitle(id)
-      if isHeader and title and HEADS[title] then button:SetText(HEADS[title]) end
+      if isHeader and title and HEADS[title] then
+        button:SetText(HEADS[title])
+        -- the row was sized for the old word ("Epic"): sized again, or "Saga" shows as "Sa..."
+        if QuestLogTitleButton_Resize then
+          QuestLogTitleButton_Resize(button)
+        else
+          local fs = button:GetFontString()
+          if fs then fs:SetWidth(fs:GetStringWidth() + 8) end
+        end
+      end
     end
   end
 end
