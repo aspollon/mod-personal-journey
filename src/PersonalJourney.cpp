@@ -126,6 +126,7 @@ namespace
         float tx = 0, ty = 0, tz = 0;   // exploring: the spot to reach
         uint32 target2 = 0, target3 = 0, count2 = 0, count3 = 0;   // a mixed hunt: more kinds of creature
         std::string title, text, objective, progress, done, greeting;
+        std::string giverKey, giverName;   // the very person who asked (a townsperson by their spawn); not saved
         Origin endAt;                // where the one who takes it back stands (the next task is written for there)
         std::vector<QuestPOI> poi;   // where the map shows it; worked out again on every Apply
         std::vector<uint32> rewards; // the three items to choose from
@@ -964,7 +965,9 @@ namespace
                 s << "- " << l << "\n";
         }
         s << SagaSection(p, jp.pRole);
-        std::string known = CoaChatBridge::Recall(p, t->Entry, jp.story.empty() ? "" : jp.story.back(), 4);
+        Creature const* gk = ObjectAccessor::GetCreature(*p, jp.pGiverGuid);
+        std::string known = CoaChatBridge::RecallPartner(p, gk ? CoaChatBridge::NpcKey(gk) : "n" + std::to_string(t->Entry),
+                                                         jp.story.empty() ? "" : jp.story.back(), 4);
         if (!known.empty())
             s << "What the quest giver knows of the hero (from their own dealings, or as told around here - let it colour the"
                  " words where it fits, as something heard if it is hearsay):\n" << known;
@@ -2371,6 +2374,11 @@ namespace
             return;
         }
         q.zone = p->GetZoneId();
+        if (Creature const* who = ObjectAccessor::GetCreature(*p, jp.pGiverGuid))
+        {
+            q.giverKey = CoaChatBridge::NpcKey(who);
+            q.giverName = CoaChatBridge::NpcName(who);
+        }
         if (!jp.pNamed)
             for (std::string* line : { &q.greeting, &q.text, &q.objective, &q.progress, &q.done })
                 Unnamed(*line);
@@ -3783,10 +3791,15 @@ public:
                                AreaName(player->GetZoneId()) + "): " + jp.q.objective + " - done.");
             // the world remembers it, and word of the bigger deeds travels
             static uint8 const weight[J_TYPES] = { 2, 3, 3, 5, 2, 5, 3 };
-            CoaChatBridge::Record(player, jp.q.giver, std::string(player->GetName()) + " did a task for " +
-                                  (gt ? gt->Name : std::string("someone")) + " in " + AreaName(player->GetZoneId()) + ": \"" +
-                                  jp.q.title + "\" - " + jp.q.objective, weight[jp.q.type < J_TYPES ? jp.q.type : 0]);
-            PersonalLetters_TaskDone(player, jp.q.giver, jp.q.title, jp.q.objective);
+            std::string const whom = !jp.q.giverName.empty() ? jp.q.giverName : gt ? gt->Name : std::string("someone");
+            std::string const deed = std::string(player->GetName()) + " did a task for " + whom + " in " +
+                                     AreaName(player->GetZoneId()) + ": \"" + jp.q.title + "\" - " + jp.q.objective;
+            // the one who asked remembers it as theirs; a townsperson by their own key, not everyone of their kind
+            if (!jp.q.giverKey.empty())
+                CoaChatBridge::RecordPartner(player, jp.q.giverKey, deed, weight[jp.q.type < J_TYPES ? jp.q.type : 0]);
+            else
+                CoaChatBridge::Record(player, jp.q.giver, deed, weight[jp.q.type < J_TYPES ? jp.q.type : 0]);
+            PersonalLetters_TaskDone(player, jp.q.giver, jp.q.giverKey, whom, jp.q.title, jp.q.objective);
         }
         while (jp.story.size() > 10)
             jp.story.pop_front();

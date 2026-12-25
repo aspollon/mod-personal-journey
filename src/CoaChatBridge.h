@@ -210,6 +210,21 @@ namespace CoaChatBridge
         return fn && p ? fn(p, partner) : std::string();
     }
 
+    // Record for one partner by its key ("s<spawn>" for a townsperson with a name of its own, "n<entry>", "b<guid>").
+    using PartnerRecordFn = std::function<void(Player* p, std::string const& partner, std::string const& what, uint8_t importance)>;
+    inline PartnerRecordFn& PartnerRecorder()
+    {
+        static PartnerRecordFn fn;
+        return fn;
+    }
+
+    inline void RecordPartner(Player* p, std::string const& partner, std::string const& what, uint8_t importance)
+    {
+        PartnerRecordFn& fn = PartnerRecorder();
+        if (fn && p)
+            fn(p, partner, what, importance);
+    }
+
     // Whether the partner was ever told the player's name (true without the module: nothing keeps it from them).
     using NameKnownFn = std::function<bool(Player* p, std::string const& partner)>;
     inline NameKnownFn& NameKnower()

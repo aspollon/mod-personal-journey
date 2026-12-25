@@ -18,6 +18,8 @@ std::string PersonalJourney_Hero(Player* p);
 // The saga under way and its current act, for a prompt; "" without one.
 std::string PersonalJourney_SagaNow(Player* p);
 // A journey task was handed in to `giverEntry` (defined in PersonalLetters.cpp: the giver becomes a correspondent).
-void PersonalLetters_TaskDone(Player* p, uint32_t giverEntry, std::string const& title, std::string const& objective);
+// giverKey/giverName: the very person who asked (empty: by their kind)
+void PersonalLetters_TaskDone(Player* p, uint32_t giverEntry, std::string const& giverKey, std::string const& giverName,
+                              std::string const& title, std::string const& objective);
 
 #endif

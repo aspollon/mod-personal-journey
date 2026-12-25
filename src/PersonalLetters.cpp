@@ -466,16 +466,19 @@ namespace
     }
 }
 
-void PersonalLetters_TaskDone(Player* p, uint32_t giverEntry, std::string const& title, std::string const& objective)
+void PersonalLetters_TaskDone(Player* p, uint32_t giverEntry, std::string const& giverKey, std::string const& giverName,
+                              std::string const& title, std::string const& objective)
 {
+    CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(giverEntry);
+    // the standing goes to the very person (Kerna Barrelpick), not to everyone of their kind; letters or not
+    if (t)
+        CoaChatBridge::AddStanding(p, giverKey.empty() ? LetterPartnerKey(LK_NPC, giverEntry) : giverKey,
+                                   giverName.empty() ? t->Name : giverName, 25);
     if (!g_lc.enabled)
         return;
     std::string const about = "\"" + title + "\" - " + objective;
-    if (CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(giverEntry))
-    {
+    if (t)
         MeetWriter(p, LK_NPC, giverEntry, t->Name, about, true);
-        CoaChatBridge::AddStanding(p, LetterPartnerKey(LK_NPC, giverEntry), t->Name, 25);
-    }
     LetterGroupBots(p, "you did this together: " + about);
 }
 
