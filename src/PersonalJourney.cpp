@@ -269,6 +269,40 @@ namespace
         return s;
     }
 
+    // a line written for someone who knows the name, made fit for one who does not
+    void Unnamed(std::string& line)
+    {
+        for (char const* n : { "$N", "$n" })
+        {
+            for (std::string const& form : { std::string(", ") + n, std::string(" ") + n + ",", std::string(" ") + n + "!" })
+                for (size_t at; (at = line.find(form)) != std::string::npos;)
+                    line.replace(at, form.size(), form.back() == ',' ? "," : form.back() == '!' ? "!" : "");
+            for (std::string const& form : { std::string(n) + ", ", std::string(n) + "! " })
+                for (size_t at; (at = line.find(form)) != std::string::npos;)
+                {
+                    line.erase(at, form.size());
+                    if (at < line.size())
+                        line[at] = char(std::toupper(uint8(line[at])));
+                }
+            for (size_t at; (at = line.find(n)) != std::string::npos;)
+                line.replace(at, 2, "stranger");
+        }
+    }
+
+    // $N as the game fills it in quest texts, for words the add-on or the chat shows as they are
+    std::string Named(Player* p, std::string line, bool known)
+    {
+        if (!known)
+        {
+            Unnamed(line);
+            return line;
+        }
+        for (char const* n : { "$N", "$n" })
+            for (size_t at; (at = line.find(n)) != std::string::npos;)
+                line.replace(at, 2, p->GetName());
+        return line;
+    }
+
     bool HasAny(std::string const& hay, std::initializer_list<char const*> words)
     {
         for (char const* w : words)
@@ -1576,8 +1610,9 @@ namespace
 
     // a saga's and an act's beginning, big in the middle of the screen like a raid warning but without its alarm
     // (the add-on shows it); the chat keeps a line either way
-    void Herald(Player* p, std::string const& text)
+    void Herald(Player* p, std::string const& raw)
     {
+        std::string const text = Named(p, raw, true);
         Whisper(p, "PJ\tHERALD\t" + text);
         ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r |cffffd100" + text + "|r");
     }
@@ -2022,12 +2057,14 @@ namespace
                 at += n;
             }
         };
-        pieces("DECIDEQ", s.question);
-        pieces("DECIDEA", s.optA);
-        pieces("DECIDEB", s.optB);
-        Whisper(p, "PJ\tDECIDE\t" + s.optA.substr(0, 80) + "\t" + s.optB.substr(0, 80));
-        ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r A choice: " + s.question + " |cffffd100.journey choose 1|r: "
-                                                    + s.optA + ", |cffffd100.journey choose 2|r: " + s.optB + ".");
+        // the add-on shows the words as they come: $N is the hero's name here, not the game's to fill in
+        std::string const ask = Named(p, s.question, true), a = Named(p, s.optA, true), b = Named(p, s.optB, true);
+        pieces("DECIDEQ", ask);
+        pieces("DECIDEA", a);
+        pieces("DECIDEB", b);
+        Whisper(p, "PJ\tDECIDE\t" + a.substr(0, 80) + "\t" + b.substr(0, 80));
+        ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r A choice: " + ask + " |cffffd100.journey choose 1|r: "
+                                                    + a + ", |cffffd100.journey choose 2|r: " + b + ".");
     }
 
     uint32 FactionNamed(std::string const& name)
@@ -2356,26 +2393,6 @@ namespace
 
     // ---- making a quest --------------------------------------------------------------------------------------
 
-    // a line written for someone who knows the name, made fit for one who does not
-    void Unnamed(std::string& line)
-    {
-        for (char const* n : { "$N", "$n" })
-        {
-            for (std::string const& form : { std::string(", ") + n, std::string(" ") + n + ",", std::string(" ") + n + "!" })
-                for (size_t at; (at = line.find(form)) != std::string::npos;)
-                    line.replace(at, form.size(), form.back() == ',' ? "," : form.back() == '!' ? "!" : "");
-            for (std::string const& form : { std::string(n) + ", ", std::string(n) + "! " })
-                for (size_t at; (at = line.find(form)) != std::string::npos;)
-                {
-                    line.erase(at, form.size());
-                    if (at < line.size())
-                        line[at] = char(std::toupper(uint8(line[at])));
-                }
-            for (size_t at; (at = line.find(n)) != std::string::npos;)
-                line.replace(at, 2, "stranger");
-        }
-    }
-
     void Offer(Player* p, JPlayer& jp, JQuest q)
     {
         q.shell = FreeShell(q.type);
@@ -2430,6 +2447,16 @@ namespace
                     "Traveller! I could use someone like you.", "You! Have you a moment?", "Hold a moment, stranger. I need a hand." };
                 std::string line = q.greeting.size() >= 6 && q.greeting.size() <= 160 ? q.greeting
                                  : jp.pNamed ? plain[Rand(0, 4)] : stranger[Rand(0, 4)];
+                // called by the name of the one the task is about ("Tarek Blackstone!"): a plain call instead
+                for (Choice const& ch : jp.pChoices)
+                {
+                    std::string who = Lower(ch.name.substr(0, ch.name.find(' ')));
+                    if (who.size() >= 3 && Lower(line).find(who) != std::string::npos)
+                    {
+                        line = jp.pNamed ? plain[Rand(0, 4)] : stranger[Rand(0, 4)];
+                        break;
+                    }
+                }
                 for (size_t at; (at = line.find("$N")) != std::string::npos;)
                     line.replace(at, 2, p->GetName());
                 for (size_t at; (at = line.find("$n")) != std::string::npos;)
@@ -2523,7 +2550,14 @@ namespace
         if (whole)
         {
             // the giver speaks as himself: his own name in his lines means the model wrote them as someone else
+            // a rank or a kind first ("Cleric Stonelight", "Coldridge Mountaineer") is a word the story may well use
             std::string self = Lower(jp.pGiverName.substr(0, jp.pGiverName.find(' ')));
+            static std::set<std::string> const ranks = { "cleric", "captain", "brother", "sister", "father", "mother",
+                "sergeant", "lieutenant", "commander", "guard", "apprentice", "master", "high", "elder", "old", "young", "lord",
+                "lady", "king", "queen", "priest", "priestess", "magistrate", "marshal", "deputy", "warden", "keeper", "coldridge",
+                "ironforge", "stormwind", "general", "scout", "mountaineer", "innkeeper", "foreman", "grand", "great", "chief" };
+            if (ranks.count(self) && jp.pGiverName.find(' ') != std::string::npos)
+                self = Lower(jp.pGiverName.substr(jp.pGiverName.rfind(' ') + 1));
             std::string low = Lower(q.text + " " + q.progress + (jp.q.type == J_TALK ? "" : " " + q.done));
             for (size_t at = low.find(self); self.size() > 2 && at != std::string::npos; at = low.find(self, at + 1))
                 if ((at == 0 || !std::isalpha(uint8(low[at - 1]))) &&
@@ -3156,13 +3190,13 @@ namespace
                 at += n;
             }
         };
-        pieces("WAYQ", jp.wayScene);
-        pieces("WAYA", jp.wayA);
-        pieces("WAYB", jp.wayB);
+        std::string const scene = Named(p, jp.wayScene, jp.pNamed), a = Named(p, jp.wayA, true), b = Named(p, jp.wayB, true);
+        pieces("WAYQ", scene);
+        pieces("WAYA", a);
+        pieces("WAYB", b);
         Whisper(p, "PJ\tWAY\t" + jp.pGiverName.substr(0, 60));
-        ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + jp.pGiverName + ": " + jp.wayScene +
-                                                    " |cffffd100.journey way 1|r: " + jp.wayA + ", |cffffd100.journey way 2|r: " +
-                                                    jp.wayB + ".");
+        ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + jp.pGiverName + ": " + scene +
+                                                    " |cffffd100.journey way 1|r: " + a + ", |cffffd100.journey way 2|r: " + b + ".");
         jp.wayShown = true;
     }
 
