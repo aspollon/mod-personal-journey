@@ -37,6 +37,7 @@
         float sx = 0, sy = 0, sz = 0;   // where foes come from / where the captive or traveller is
         std::vector<uint32> foes;
         uint32 leader = 0, friendEntry = 0, repFaction = 0;
+        std::vector<uint32> keepers;   // who walks the place once it is won back: its guards, else its plain folk
         std::string place, foeName, alert, title, text, objective, done;
         uint32 waves = 0, perWave = 0, need = 0;
         std::set<ObjectGuid> mobs, folk, fallen;   // fallen: deaths already credited, whoever dealt them
@@ -213,7 +214,7 @@
 
     // what lives around the hero, what friendly folk stand near, where the village is
     struct Survey { std::vector<Group> groups; float tx = 0, ty = 0, tz = 0; uint32 townFolk = 0, townFaction = 0;
-                    std::vector<uint32> citizens; std::string place; };
+                    std::vector<uint32> citizens, guards; std::string place; };
 
     Survey Look(Player* p)
     {
@@ -261,8 +262,21 @@
                     if (uint32 f = RepFactionOf(c))
                         ++factions[f];
                 }
-                else if (!t->ScriptID && t->AIName.empty() && std::find(s.citizens.begin(), s.citizens.end(), c->GetEntry()) == s.citizens.end())
+                // trainers, traders and the like are no folk to send out (three priest trainers walked after a raid)
+                else if (!service && !c->HasNpcFlag(UNIT_NPC_FLAG_BANKER) && !c->HasNpcFlag(UNIT_NPC_FLAG_AUCTIONEER) &&
+                         !c->HasNpcFlag(UNIT_NPC_FLAG_STABLEMASTER) && !c->HasNpcFlag(UNIT_NPC_FLAG_SPIRITHEALER) &&
+                         !t->ScriptID && t->AIName.empty() &&
+                         std::find(s.citizens.begin(), s.citizens.end(), c->GetEntry()) == s.citizens.end())
+                {
                     s.citizens.push_back(c->GetEntry());
+                    std::string n = Lower(t->Name);
+                    if (c->IsGuard() || n.find("guard") != std::string::npos || n.find("mountaineer") != std::string::npos ||
+                        n.find("sentinel") != std::string::npos || n.find("grunt") != std::string::npos ||
+                        n.find("watch") != std::string::npos || n.find("defender") != std::string::npos ||
+                        n.find("militia") != std::string::npos || n.find("brave") != std::string::npos ||
+                        n.find("deathguard") != std::string::npos || n.find("peacekeeper") != std::string::npos)
+                        s.guards.push_back(c->GetEntry());
+                }
             }
         }
         if (s.townFolk >= 2)
@@ -586,6 +600,7 @@
         }
         if (!s.citizens.empty())
             e.friendEntry = s.citizens[Rand(0, s.citizens.size() - 1)];
+        e.keepers = s.guards.empty() ? s.citizens : s.guards;
         e.sz = Ground(m, e.sx, e.sy, e.sz).GetPositionZ();
         uint32 seconds = g_ec.minutes * 60;
         switch (kind)
@@ -731,11 +746,15 @@
     // a place won back stays quiet for a while: folk of the village walk where the foes came from
     void Peace(Event const& e, Map* m)
     {
-        if (!e.friendEntry)
+        if (e.keepers.empty())
             return;
+        // three of them, each a different one where the place has that many
+        std::vector<uint32> pick = e.keepers;
+        for (size_t i = pick.size(); i > 1; --i)
+            std::swap(pick[i - 1], pick[Rand(0, uint32(i) - 1)]);
         Creature* anchor = nullptr;
         for (int i = 0; i < 3; ++i)
-            if (TempSummon* c = Summon(m, e.friendEntry, e.sx + Rand(0, 10) - 5.0f, e.sy + Rand(0, 10) - 5.0f, e.sz, g_ec.peace))
+            if (TempSummon* c = Summon(m, pick[i % pick.size()], e.sx + Rand(0, 10) - 5.0f, e.sy + Rand(0, 10) - 5.0f, e.sz, g_ec.peace))
             {
                 c->SetReactState(REACT_PASSIVE);
                 c->GetMotionMaster()->MoveRandom(10.0f);

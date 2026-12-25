@@ -194,6 +194,7 @@ namespace
     std::vector<Boss> g_bosses;                                       // the bosses of the dungeons, with the finder's levels
     std::unordered_map<uint32, std::vector<uint32>> g_loot;           // loot id -> common plain items
     std::unordered_map<uint32, uint32> g_mapArea;                     // zone -> its WorldMapArea id
+    std::unordered_map<uint32, uint32> g_continentArea;               // map -> the WorldMapArea of its continent map
     uint32 g_nextShell[J_TYPES] = {};
     struct Lent { uint32 giver = 0, ender = 0; std::set<ObjectGuid::LowType> holders; std::vector<QuestPOI> poi;
                   bool explore = false; uint16 map = 0; float x = 0, y = 0, z = 0; };
@@ -1423,7 +1424,35 @@ namespace
         return true;
     }
 
+    void BuildZonePoi(Player* p, JQuest& j);
+
+    // The zone map's areas once more on the continent map, so a task in another zone is found from there too; a
+    // small area grows to a size one can see at that scale.
     void BuildPoi(Player* p, JQuest& j)
+    {
+        BuildZonePoi(p, j);
+        size_t const n = j.poi.size();
+        for (size_t i = 0; i < n; ++i)
+        {
+            auto c = g_continentArea.find(j.poi[i].MapId);
+            if (c == g_continentArea.end() || c->second == j.poi[i].AreaId || j.poi[i].points.empty())
+                continue;
+            QuestPOI big = j.poi[i];
+            big.Id += 16;   // ids of one quest are its own
+            big.AreaId = c->second;
+            int32 x0 = big.points[0].x, x1 = x0, y0 = big.points[0].y, y1 = y0;
+            for (QuestPOIPoint const& pt : big.points)
+            {
+                x0 = std::min(x0, pt.x); x1 = std::max(x1, pt.x);
+                y0 = std::min(y0, pt.y); y1 = std::max(y1, pt.y);
+            }
+            int32 const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, r = std::max<int32>(120, std::max(x1 - x0, y1 - y0) / 2);
+            big.points = { { cx - r, cy - r }, { cx + r, cy - r }, { cx + r, cy + r }, { cx - r, cy + r } };
+            j.poi.push_back(big);
+        }
+    }
+
+    void BuildZonePoi(Player* p, JQuest& j)
     {
         j.poi.clear();
         uint16 map = p->GetMapId();
@@ -3322,6 +3351,7 @@ namespace
             if (t.Quality == ITEM_QUALITY_HEIRLOOM && (t.Class == ITEM_CLASS_WEAPON || t.Class == ITEM_CLASS_ARMOR) && t.InventoryType)
                 g_heirlooms.push_back(id);
         g_mapArea.clear();
+        g_continentArea.clear();
         struct Rect { uint16 map; uint32 zone; float left, right, top, bottom; };
         std::vector<Rect> rects;   // each zone's square on the world map, for givers the spawn table gives no zone
         // zone -> world map, from the server's own WorldMapArea.dbc (the core does not load it); quest_poi below fills gaps
@@ -3342,6 +3372,8 @@ namespace
                     std::memcpy(&zone, row.data() + 8, 4);
                     if (zone)
                         g_mapArea.emplace(zone, id);
+                    else
+                        g_continentArea.emplace(map, id);   // the first row of a map without a zone: its continent
                     float b[4];   // left (largest y), right, top (largest x), bottom
                     std::memcpy(b, row.data() + 16, 16);
                     if (zone && b[0] > b[1] && b[2] > b[3])
