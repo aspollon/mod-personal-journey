@@ -247,7 +247,7 @@
                 g.y += c->GetPositionY();
                 ++g.count;
             }
-            else if (t->type == CREATURE_TYPE_HUMANOID && !c->IsHostileTo(p))
+            else if (t->type == CREATURE_TYPE_HUMANOID && c->IsFriendlyTo(p))
             {
                 bool service = c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) || c->HasNpcFlag(UNIT_NPC_FLAG_VENDOR_MASK) ||
                                c->HasNpcFlag(UNIT_NPC_FLAG_INNKEEPER) || c->HasNpcFlag(UNIT_NPC_FLAG_FLIGHTMASTER) ||

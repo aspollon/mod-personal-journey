@@ -330,7 +330,8 @@ namespace
         Player* p; float r;
         bool operator()(Creature* c) const
         {
-            return c->IsAlive() && c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) && !c->IsHostileTo(p) && !c->IsInCombat() &&
+            // friendly, not just "not hostile": a yellow kobold could not be spoken to, only fought (a Freeborn sees many)
+            return c->IsAlive() && c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) && c->IsFriendlyTo(p) && !c->IsInCombat() &&
                    p->IsWithinDist(c, r);
         }
     };
@@ -342,7 +343,7 @@ namespace
         Player* p; float r;
         bool operator()(Creature* c) const
         {
-            if (!c->IsAlive() || c->IsHostileTo(p) || c->IsInCombat() || c->IsPet() || c->IsSummon() || c->IsTotem() || c->IsTrigger() ||
+            if (!c->IsAlive() || !c->IsFriendlyTo(p) || c->IsInCombat() || c->IsPet() || c->IsSummon() || c->IsTotem() || c->IsTrigger() ||
                 !p->IsWithinDist(c, r))
                 return false;
             CreatureTemplate const* t = c->GetCreatureTemplate();
