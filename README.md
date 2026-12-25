@@ -43,6 +43,15 @@ Who gives what fits their role: a guard sends you to fight, a farmer rather asks
 is possible (people near, creatures around, people elsewhere); the model only chooses among it and writes the words.
 Money and experience are the server's. Without a language model, or when it is busy, the task comes in plain wording.
 
+**Two ways.** Now and then (`PersonalJourney.TwoWays.Chance`, 35%) the giver first tells of a trouble in their own
+words and names two ways to meet it, each a different kind of work (hunt the beasts, or carry word to someone who can
+help). You pick one in the choice window, and the task is written from that pick. The pick is remembered by the saga
+and by the people around.
+
+**Choices in the saga.** When an act ends, and now and then when you hand a task in, the saga asks a choice of weight.
+It first tells the scene that leads to it; news that comes in between is told by the one you hand the task to, never as
+something you are supposed to have lived through.
+
 ## The button
 
 The client add-on `PersonalJourney` (AFK Realm copies it into the client) puts a map button on the minimap ring:
@@ -59,6 +68,7 @@ offer, progress and turn-in - in a voice of the speaker's people and sex.
 - `.journey on` / `.journey off`: your own journey, or the usual quests.
 - `.journey new`: someone near you thinks of something else (not while you hold a task).
 - `.journey status`: where your journey stands.
+- `.journey choose 1|2`, `.journey way 1|2`: answer a saga choice or a giver's two ways without the add-on.
 
 *Decline* in the quest window (with the add-on) turns an offered task down: a few seconds later the giver thinks of something else, of another kind and never the same target. `.journey decline` does the same without the add-on. Abandoning a task you took turns it down too; a new one comes after a minute.
 

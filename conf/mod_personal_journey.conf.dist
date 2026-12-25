@@ -238,6 +238,16 @@ PersonalJourney.Travel.Chance = 10
 PersonalJourney.Travel.After = 5
 
 #
+#    PersonalJourney.TwoWays.Chance
+#        Description: Percent of tasks where the quest giver tells of a trouble and names two ways to meet it (hunt the
+#                     beasts, or carry word to someone who can help; scout a place, or gather what is needed ...). The
+#                     hero picks one in the choice window (or .journey way 1|2), and only then is the task written,
+#                     following from that pick. The pick is remembered (in the saga, and by the people around). Not for
+#                     tasks asked for in a talk, journeys, heirlooms or an act's climax. 0 switches it off.
+#        Default:     35
+PersonalJourney.TwoWays.Chance = 35
+
+#
 #    PersonalJourney.Journal.Enable
 #    PersonalJourney.Journal.Item
 #    PersonalJourney.Journal.NovelItem

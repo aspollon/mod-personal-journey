@@ -1,5 +1,5 @@
--- The saga's choices: when an act ends the hero decides how the story goes on. The server sends the question (in
--- pieces, addon messages being short) and two ways; a click answers with .journey choose 1 or 2.
+-- The saga's choices (an act ends, or news comes) and a quest giver's two ways: the server sends the scene and both
+-- ways in pieces (addon messages being short); a click answers with .journey choose 1|2 or .journey way 1|2.
 local PREFIX = "PJ"
 
 local W, PAD = 580, 26
@@ -55,7 +55,7 @@ local function Way(n)
   b.label:SetJustifyH("LEFT")
   b.label:SetJustifyV("TOP")
   b:SetScript("OnClick", function()
-    SendChatMessage(".journey choose " .. n, "SAY")
+    SendChatMessage(f.command .. " " .. n, "SAY")
     f:Hide()
   end)
   b:SetScript("OnEnter", function(self) self:SetBackdropBorderColor(1, 0.82, 0, 1) end)
@@ -64,7 +64,9 @@ local function Way(n)
 end
 local a, b = Way(1), Way(2)
 
-local function Show(q, optA, optB)
+local function Show(q, optA, optB, title, command)
+  head:SetText(title or "A Choice")
+  f.command = command or ".journey choose"
   -- the realm sends "scene\n\nquestion"; an older one the question alone
   local story, ask = q:match("^(.*)\n\n(.-)$")
   if not story then story, ask = "", q end
@@ -91,6 +93,7 @@ local function Show(q, optA, optB)
 end
 
 local question, wayA, wayB = "", "", ""
+local giverScene, giverA, giverB = "", "", ""
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("CHAT_MSG_ADDON")
 ev:SetScript("OnEvent", function(_, _, prefix, msg, _, sender)
@@ -107,12 +110,29 @@ ev:SetScript("OnEvent", function(_, _, prefix, msg, _, sender)
   if part then wayA = wayA .. part return end
   part = msg:match("^DECIDEB\t(.*)$")
   if part then wayB = wayB .. part return end
+  part = msg:match("^WAYQ\t(.*)$")
+  if part then giverScene = giverScene .. part return end
+  part = msg:match("^WAYA\t(.*)$")
+  if part then giverA = giverA .. part return end
+  part = msg:match("^WAYB\t(.*)$")
+  if part then giverB = giverB .. part return end
+  local giver = msg:match("^WAY\t(.*)$")
+  if giver then
+    -- a quest giver's trouble, told in their own words, and the two ways they named
+    Show(giverScene .. "\n\nWhich way will you take?", giverA, giverB, giver, ".journey way")
+    giverScene, giverA, giverB = "", "", ""
+    return
+  end
+  if msg == "WAYGONE" then
+    if f.command == ".journey way" then f:Hide() end
+    return
+  end
   local optA, optB = msg:match("^DECIDE\t([^\t]*)\t(.*)$")
   if optA then
     -- whole options came in pieces; an older realm sends only the short ones here
     Show(question, wayA ~= "" and wayA or optA, wayB ~= "" and wayB or optB)
     question, wayA, wayB = "", "", ""
   elseif msg == "DECIDED" then
-    f:Hide()
+    if f.command ~= ".journey way" then f:Hide() end
   end
 end)
