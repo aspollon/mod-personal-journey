@@ -360,6 +360,20 @@ namespace CoaChatBridge
         TaskFn& fn = TaskTaker();
         return fn && fn(p, giver, kind, ask);
     }
+
+    // Whether OfferTask could take one now: the talk may only ask for help when a task can follow from it.
+    using TaskReadyFn = std::function<bool(Player* p)>;
+    inline TaskReadyFn& TaskReadier()
+    {
+        static TaskReadyFn fn;
+        return fn;
+    }
+
+    inline bool CanOfferTask(Player* p)
+    {
+        TaskReadyFn& fn = TaskReadier();
+        return fn && p && fn(p);
+    }
 }
 
 #endif

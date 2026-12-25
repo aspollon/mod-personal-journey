@@ -3577,6 +3577,12 @@ public:
     {
         LoadWorldData();
         CoaChatBridge::TaskTaker() = TakeTask;
+        CoaChatBridge::TaskReadier() = [](Player* p)
+        {
+            auto it = p ? g_players.find(p->GetGUID().GetCounter()) : g_players.end();
+            return it != g_players.end() && it->second.enabled && it->second.state == S_NONE && p->GetSession() &&
+                   !p->GetSession()->IsBot();
+        };
     }
 
     void OnUpdate(uint32 diff) override
