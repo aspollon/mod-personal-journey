@@ -258,6 +258,14 @@ PersonalJourney.TwoWays.Chance = 35
 PersonalJourney.SideTasks.Max = 2
 
 #
+#    PersonalJourney.Craft.Chance
+#        Description: Percent of everyday errands (not the saga's main steps or an act's climax) that ask the hero to
+#                     make something with a trade they learned: bread for a village, bandages for the guards. The
+#                     server reads the hero's trades and recipes itself; someone in a talk may ask for it too. 0: never.
+#        Default:     15
+PersonalJourney.Craft.Chance = 15
+
+#
 #    PersonalJourney.Journal.Enable
 #    PersonalJourney.Journal.Item
 #    PersonalJourney.Journal.NovelItem

@@ -48,6 +48,10 @@ words and names two ways to meet it, each a different kind of work (hunt the bea
 help). You pick one in the choice window, and the task is written from that pick. The pick is remembered by the saga
 and by the people around.
 
+**Trades.** Now and then an everyday errand asks you to make something with a trade you learned - bread for the
+village, bandages for the guards (`PersonalJourney.Craft.Chance`, 15%). The server reads your trades and recipes
+itself, and someone in a talk may ask for it too.
+
 **Favours.** Someone you talk with (mod-ollama-chat-coa) may ask you for help, but only with something that is really
 around: creatures to hunt, things to gather, people to bring word to, places to scout. While the saga's task is in hand,
 the request becomes a favour beside it (`PersonalJourney.SideTasks.Max`, 2 at once). Favours stand under their own

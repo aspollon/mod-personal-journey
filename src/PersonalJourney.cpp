@@ -93,6 +93,7 @@ namespace
         uint32 declineSeconds = 60;
         uint32 offerSeconds = 900;
         uint32 maxSides = 2;            // favours asked in talks, beside the saga's task
+        uint32 craftChance = 15;        // percent of errands that ask the hero to make something of their own trade
         uint32 moneyPerLevel = 40;
         uint32 maxTokens = 2000;
         uint32 travelChance = 10;       // percent: a task sends the hero to someone in another land
@@ -174,6 +175,8 @@ namespace
         bool pTravel = false;           // the task being written is a journey
         bool pNamed = true;             // the giver was told the hero's name: otherwise no $N in their words
         bool pSide = false;             // this copy plans a favour, not the saga's next task
+        bool pCraft = false;            // the task being written asks for something the hero makes with their trade
+        bool pCraftAsked = false;       // a talk asked for that
         std::vector<JQuest> sides;      // favours on offer or in hand
         std::map<uint32, std::shared_ptr<JPlayer>> sidesWritten;   // favours being written, by generation (high bit set)
         uint32 sideSerial = 0;
@@ -755,6 +758,47 @@ namespace
     }
 
     // Places worth a look: other parts of the land around, named by the game's own area names, at a spawn there.
+    // What the hero can make with a trade they learned (cooking, first aid, smithing ...): one choice per item, its
+    // trade as `where`. The server knows the recipes; no add-on needed.
+    std::vector<Choice> CraftChoices(Player* p)
+    {
+        std::vector<Choice> out;
+        std::set<uint32> seen;
+        for (auto const& [spellId, ps] : p->GetSpellMap())
+        {
+            if (!ps || ps->State == PLAYERSPELL_REMOVED || !ps->Active)
+                continue;
+            SpellInfo const* si = sSpellMgr->GetSpellInfo(spellId);
+            if (!si)
+                continue;
+            uint32 item = 0;
+            for (uint8 e = 0; e < MAX_SPELL_EFFECTS; ++e)
+                if (si->Effects[e].Effect == SPELL_EFFECT_CREATE_ITEM && si->Effects[e].ItemType)
+                    item = si->Effects[e].ItemType;
+            if (!item || seen.count(item))
+                continue;
+            SkillLineEntry const* trade = nullptr;
+            auto bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellId);
+            for (auto it = bounds.first; it != bounds.second && !trade; ++it)
+                if (SkillLineEntry const* sl = sSkillLineStore.LookupEntry(it->second->SkillLine))
+                    if (sl->categoryId == SKILL_CATEGORY_PROFESSION || sl->categoryId == SKILL_CATEGORY_SECONDARY)
+                        trade = sl;
+            ItemTemplate const* t = sObjectMgr->GetItemTemplate(item);
+            if (!trade || !t || t->Quality == ITEM_QUALITY_POOR)
+                continue;
+            seen.insert(item);
+            Choice c;
+            c.entry = item;
+            c.name = t->Name1;
+            c.where = trade->name[0] ? trade->name[0] : "a trade";
+            out.push_back(c);
+        }
+        std::shuffle(out.begin(), out.end(), g_rng);
+        if (out.size() > 6)
+            out.resize(6);
+        return out;
+    }
+
     std::vector<Choice> ExploreChoices(Player* p, bool loose = false)
     {
         uint32 here = g_at.area;
@@ -1049,7 +1093,10 @@ namespace
                              " there (real enemies, other adventurers).\n"; break;
             case J_EXPLORE: s << "The task: go and look at a place - scout it, find out what goes on there, see it with their own eyes -"
                                  " and come back to tell. Choose where:\n"; break;
-            default: s << "The task: bring back things these creatures carry. Choose what:\n"; break;
+            default: s << (jp.pCraft ? "The task: the quest giver has heard the hero knows a trade, and asks them to make something with"
+                                       " it and bring it (the hero makes it themselves, from their own materials). Tell how the giver"
+                                       " heard of the hero's skill and why they need it. Choose what:\n"
+                                     : "The task: bring back things these creatures carry. Choose what:\n"); break;
         }
         for (size_t i = 0; i < choices.size(); ++i)
         {
@@ -1063,7 +1110,7 @@ namespace
             if (type == J_EXPLORE) s << (choices[i].lives.empty() ? " - open land, no creatures to speak of"
                                                                   : " - what lives there: " + choices[i].lives);
             if (type == J_DUNGEON || type == J_PVP) s << " in " << choices[i].where;
-            if (type == J_COLLECT) s << " (carried by " << choices[i].where << ")";
+            if (type == J_COLLECT) s << (jp.pCraft ? " (the hero can make it: " + choices[i].where + ")" : " (carried by " + choices[i].where + ")");
             s << "\n";
         }
         return s.str();
@@ -1197,6 +1244,15 @@ namespace
                 if (q.done.empty()) q.done = "It is truly dead? Then the whole place owes you a debt.";
                 break;
             default:
+                if (!c.source)   // something the hero makes with their own trade
+                {
+                    if (q.title.empty()) q.title = "A Matter of " + c.where;
+                    if (q.text.empty()) q.text = "Word is you know your way around " + c.where + ". We are short of " + c.name +
+                                                 " here, and nobody else can make it. Would you make some for us?";
+                    if (q.objective.empty()) q.objective = "Make " + std::to_string(q.count) + " " + c.name + " and bring them.";
+                    if (q.done.empty()) q.done = "Fine work, and just in time. Thank you.";
+                    break;
+                }
                 if (q.title.empty()) q.title = "Supplies Wanted";
                 if (q.text.empty()) q.text = "I am short of " + c.name + ". The " + c.where + " around here carry it, if you are"
                                              " brave enough to take it from them.";
@@ -2737,6 +2793,11 @@ namespace
             q.ender = jp.pGiver;
             q.target = c.entry;
             q.count = q.type == J_BOUNTY || q.type == J_DUNGEON ? 1 : q.type == J_PVP ? Rand(5, 10) : q.type == J_KILL ? Rand(5, 9) : Rand(4, 7);
+            if (jp.pCraft)   // food and bandages by the stack, crafted gear one or two
+            {
+                ItemTemplate const* t = sObjectMgr->GetItemTemplate(c.entry);
+                q.count = t && t->GetMaxStackSize() >= 5 ? Rand(5, 10) : Rand(1, 2);
+            }
         }
         // a number the words made up must not quarrel with the count the game shows
         if (q.type == J_KILL || q.type == J_COLLECT || q.type == J_PVP)
@@ -2784,6 +2845,7 @@ namespace
     {
         jp.pNamed = KnowsHero(p, gt, giverGuid);
         bool const asked = jp.pWant < J_TYPES || !jp.pAsk.empty();   // a task asked for in a talk has its way already
+        jp.pCraft = false;
         jp.pWayType = 255;
         jp.pWayChoices.clear();
         jp.wayStage = 0;
@@ -2848,6 +2910,16 @@ namespace
         if (jp.pRole == 3 && jp.pWant >= J_TYPES)   // the act's climax: one strong foe, or a dungeon's master
             jp.pWant = !kinds[J_DUNGEON].empty() && Rand(1, 100) <= 40 ? uint8(J_DUNGEON) : !kinds[J_BOUNTY].empty() ? uint8(J_BOUNTY) :
                        !kinds[J_DUNGEON].empty() ? uint8(J_DUNGEON) : uint8(J_KILL);
+        if (jp.pCraftAsked)   // a talk asked the hero to make something of their trade
+        {
+            std::vector<Choice> made = CraftChoices(p);
+            if (!made.empty())
+            {
+                kinds[J_COLLECT] = made;
+                jp.pWant = J_COLLECT;
+                jp.pCraft = true;
+            }
+        }
         // the talk named one of the real targets it was offered: that one, not merely its kind
         if (jp.pWant < J_TYPES && !jp.pAsk.empty() && !kinds[jp.pWant].empty())
         {
@@ -2900,6 +2972,19 @@ namespace
                 }
             }
         }
+        // now and then an errand for the hero's own trade: "we hear you can cook - bake us some bread"
+        if (!jp.pTravel && jp.pRole != 1 && jp.pRole != 3 && !jp.pHeirloom &&
+            !jp.pCraft && !asked && g_cfg.craftChance && Rand(1, 100) <= g_cfg.craftChance)
+        {
+            std::vector<Choice> made = CraftChoices(p);
+            if (!made.empty())
+            {
+                type = J_COLLECT;
+                kinds[J_COLLECT] = made;
+                jp.pCraft = true;
+            }
+        }
+        jp.pCraftAsked = false;
         jp.pMixed = type == J_KILL && kinds[J_KILL].size() >= 2 && Rand(1, 100) <= 35;
         if (jp.pMixed)   // a mixed hunt: two or three of the kinds around, all of them asked for
             kinds[J_KILL].resize(std::min<size_t>(kinds[J_KILL].size(), Rand(2, 3)));
@@ -2916,7 +3001,7 @@ namespace
         if (jp.pHeirloom && !PickHeirloom(p))
             jp.pHeirloom = false;   // nothing left that fits him: an ordinary chapter
         // now and then two ways: another kind of work beside this one (hunting and gathering the same beasts is no choice)
-        if (g_cfg.waysChance && !asked && !jp.pTravel && !jp.pMixed && jp.pRole != 3 && !jp.pHeirloom &&
+        if (g_cfg.waysChance && !asked && !jp.pTravel && !jp.pMixed && !jp.pCraft && jp.pRole != 3 && !jp.pHeirloom &&
             (type == J_KILL || type == J_COLLECT || type == J_EXPLORE || type == J_TALK) && Rand(1, 100) <= g_cfg.waysChance)
         {
             std::vector<uint8> other;
@@ -3706,6 +3791,7 @@ namespace
         g_cfg.declineSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.DeclineCooldown", 60);
         g_cfg.offerSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.OfferLifetime", 900);
         g_cfg.maxSides = std::min<uint32>(5, sConfigMgr->GetOption<uint32>("PersonalJourney.SideTasks.Max", 2));
+        g_cfg.craftChance = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.Craft.Chance", 15));
         g_cfg.moneyPerLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.CopperPerLevel", 40);
         g_cfg.maxTokens = sConfigMgr->GetOption<uint32>("PersonalJourney.Writer.MaxTokens", 2000);
         g_cfg.plainWording = sConfigMgr->GetOption<bool>("PersonalJourney.PlainWording", false);
@@ -3763,6 +3849,7 @@ namespace
         line("gather", gather, [](Choice const& ch) { return ch.name + " (carried by " + ch.where + ")"; });
         line("deliver", visit, [](Choice const& ch) { return "word to " + ch.name + " in " + ch.where; });
         line("scout", explore, [](Choice const& ch) { return ch.name; });
+        line("make", CraftChoices(p), [](Choice const& ch) { return ch.name + " (the hero's " + ch.where + ")"; });
         c = Cached{ now, uint16(p->GetMapId()), p->GetPositionX(), p->GetPositionY(), o.str() };
         return c.text;
     }
@@ -3775,11 +3862,18 @@ namespace
         if (it == g_players.end() || !it->second.enabled)
             return false;
         JPlayer& jp = it->second;
-        uint8 want = kind.find("hunt") != std::string::npos ? J_KILL : kind.find("gather") != std::string::npos ? J_COLLECT :
+        bool const craft = kind.find("make") != std::string::npos || kind.find("craft") != std::string::npos ||
+                           kind.find("cook") != std::string::npos;
+        uint8 want = craft ? J_COLLECT : kind.find("hunt") != std::string::npos ? J_KILL : kind.find("gather") != std::string::npos ? J_COLLECT :
                      kind.find("deliver") != std::string::npos ? J_TALK : kind.find("scout") != std::string::npos ? J_EXPLORE :
                      kind.find("bounty") != std::string::npos ? J_BOUNTY : 255;
+        jp.pCraftAsked = craft;
         if (jp.state != S_NONE)   // the saga's task is in hand: a favour beside it, while there is room
-            return SidesInUse(jp) < g_cfg.maxSides && StartSide(p, jp, giver, want, ask);
+        {
+            bool started = SidesInUse(jp) < g_cfg.maxSides && StartSide(p, jp, giver, want, ask);
+            jp.pCraftAsked = false;   // the copy took it along
+            return started;
+        }
         MakeGiver(giver);   // anyone may ask for help
         jp.prep.reset();
         jp.prepReady = false;
