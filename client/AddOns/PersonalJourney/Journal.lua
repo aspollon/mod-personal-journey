@@ -63,6 +63,28 @@ local titleBtn = Button("Title", 0, function()
   if style then StaticPopup_Show("PERSONALJOURNAL_TITLE", nil, nil, { style = style, vol = vol }) end
 end)
 
+-- the copy window: the whole text, marked, ready for Ctrl+C
+local copy = CreateFrame("Frame", "PersonalJournalCopy", UIParent)
+copy:SetSize(460, 360)
+copy:SetPoint("CENTER")
+copy:SetFrameStrata("DIALOG")
+copy:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background", edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+                   tile = true, tileSize = 32, edgeSize = 32, insets = { left = 11, right = 12, top = 12, bottom = 11 } })
+copy:EnableMouse(true); copy:SetMovable(true); copy:RegisterForDrag("LeftButton")
+copy:SetScript("OnDragStart", copy.StartMoving); copy:SetScript("OnDragStop", copy.StopMovingOrSizing)
+copy:Hide()
+tinsert(UISpecialFrames, "PersonalJournalCopy")
+local copyHead = copy:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+copyHead:SetPoint("TOP", 0, -16)
+copyHead:SetText("Press Ctrl+C to copy, Esc to close")
+local copyScroll = CreateFrame("ScrollFrame", "PersonalJournalCopyScroll", copy, "UIPanelScrollFrameTemplate")
+copyScroll:SetPoint("TOPLEFT", 20, -38)
+copyScroll:SetPoint("BOTTOMRIGHT", -36, 20)
+local box = CreateFrame("EditBox", nil, copyScroll)
+box:SetMultiLine(true); box:SetAutoFocus(true); box:SetFontObject(ChatFontNormal); box:SetWidth(390)
+box:SetScript("OnEscapePressed", function() copy:Hide() end)
+copyScroll:SetScrollChild(box)
+
 local copyBtn = Button("Copy text", 84, function()
   box:SetText(ItemTextGetText() or "")
   copy:Show()
