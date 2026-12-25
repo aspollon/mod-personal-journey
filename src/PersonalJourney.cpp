@@ -177,6 +177,9 @@ namespace
         bool pSide = false;             // this copy plans a favour, not the saga's next task
         bool pCraft = false;            // the task being written asks for something the hero makes with their trade
         bool pCraftAsked = false;       // a talk asked for that
+        bool pQuiet = false;            // offered beside another task (a giver's second way): no call, no wave
+        bool pNoSaga = false;           // not counted as a task of the act (the second way of one task)
+        JQuest alt;                     // the giver's second way, offered beside q until the hero takes one
         std::vector<JQuest> sides;      // favours on offer or in hand
         std::map<uint32, std::shared_ptr<JPlayer>> sidesWritten;   // favours being written, by generation (high bit set)
         uint32 sideSerial = 0;
@@ -968,8 +971,11 @@ namespace
 
     // The answer's form: the service holds the model to these fields; what goes in them is the model's own.
     std::string const WaysSchema = R"({"type":"object","properties":{"scene":{"type":"string"},"way_a":{"type":"string"},)"
-        R"("way_b":{"type":"string"},"pick_a":{"type":"integer"},"pick_b":{"type":"integer"}},)"
-        R"("required":["scene","way_a","way_b","pick_a","pick_b"]})";
+        R"("way_b":{"type":"string"},"pick_a":{"type":"integer"},"pick_b":{"type":"integer"},)"
+        R"("a_text":{"type":"string"},"a_objective":{"type":"string"},"a_progress":{"type":"string"},"a_done":{"type":"string"},)"
+        R"("b_text":{"type":"string"},"b_objective":{"type":"string"},"b_progress":{"type":"string"},"b_done":{"type":"string"}},)"
+        R"("required":["scene","way_a","way_b","pick_a","pick_b","a_text","a_objective","a_progress","a_done",)"
+        R"("b_text","b_objective","b_progress","b_done"]})";
     std::string const QuestSchema = R"({"type":"object","properties":{"pick":{"type":"integer"},"greeting":{"type":"string"},)"
         R"("title":{"type":"string"},"text":{"type":"string"},"objective":{"type":"string"},"progress":{"type":"string"},)"
         R"("done":{"type":"string"},"story":{"type":"string","enum":["on","end"]}},)"
@@ -1190,9 +1196,13 @@ namespace
              " and why it matters, tied to what went before; then the two ways it could be met, and what each would cost,"
              " risk or mean to someone - without telling how either ends. One cause, one trouble: both ways answer the same"
              " need. Only words the giver speaks: no actions, and never what the hero does or feels.\n"
-             "way_a and way_b: what the hero would do, in the imperative, at most twelve words each, clear enough to pick"
-             " without the scene, and never giving away what follows from it.\n"
+             "way_a and way_b: what the hero would do, in the imperative, at most eight words each: they stand under the"
+             " scene as the two tasks to pick, so each must say plainly what the hero takes on, never what follows from it.\n"
              "pick_a: the number of your choice from the list of way A; pick_b: from the list of way B.\n"
+             "a_text: what the giver says once the hero has taken way A, two or three sentences: the task itself, with its"
+             " target named, going on from the scene without telling it again. a_objective: what to do, one short line."
+             " a_progress: the giver's words if the hero comes back too soon. a_done: the words when it is done (for carrying"
+             " word: the receiver's, as themselves). b_text, b_objective, b_progress, b_done: the same for way B.\n"
              "Do not think out loud. Reply with one JSON object and nothing else.";
         return s.str();
     }
@@ -1804,6 +1814,17 @@ namespace
 
     void SagaUnwritten(ObjectGuid::LowType owner, std::string const& title);
 
+    // the giver's other way, not taken (or the offer lapsed)
+    void DropAlt(JPlayer& jp, ObjectGuid::LowType owner)
+    {
+        if (jp.alt.shell)
+        {
+            g_shellOwner.erase(jp.alt.shell);
+            Drop(jp.alt.shell, owner);
+        }
+        jp.alt = JQuest();
+    }
+
     void Release(JPlayer& jp, ObjectGuid::LowType owner)
     {
         SagaUnwritten(owner, jp.q.title);
@@ -1812,6 +1833,7 @@ namespace
             g_shellOwner.erase(jp.q.shell);
             Drop(jp.q.shell, owner);
         }
+        DropAlt(jp, owner);
         jp.q = JQuest();
         jp.state = S_NONE;
         jp.prep.reset();
@@ -1839,6 +1861,7 @@ namespace
     {
         uint32 no = 0;                 // 0: none planned yet
         std::string title, thread, past, decisions;
+        std::string from;   // where the choice being written comes from, for its window
         std::vector<Act> acts;         // the current act first, then the planned ones
         uint32 actNo = 1;              // the current act within the saga
         uint32 written = 0;            // tasks written in the current act
@@ -1855,7 +1878,7 @@ namespace
     std::mutex g_sagaLock;
     std::vector<SagaDone> g_sagaDone;
 
-    struct SagaCfg { bool on = true; uint32 acts = 6, actTasks = 5; bool decisions = true; int32 decisionRep = 250; uint32 midChance = 30; } g_sc;
+    struct SagaCfg { bool on = true; uint32 acts = 6, actTasks = 5; bool decisions = true; int32 decisionRep = 250; uint32 midChance = 15; } g_sc;
 
     std::string const PlanSchema = R"({"type":"object","properties":{"saga_title":{"type":"string"},"thread":{"type":"string"},)"
         R"("act1_title":{"type":"string"},"act1_goal":{"type":"string"},"act1_foe":{"type":"string"},"act1_where":{"type":"string"},)"
@@ -1863,7 +1886,8 @@ namespace
         R"("act3_title":{"type":"string"},"act3_goal":{"type":"string"},"act3_foe":{"type":"string"},"act3_where":{"type":"string"}},)"
         R"("required":["saga_title","thread","act1_title","act1_goal","act1_foe","act1_where"]})";
     std::string const ChoiceSchema = R"({"type":"object","properties":{"scene":{"type":"string"},"question":{"type":"string"},)"
-        R"("option_a":{"type":"string"},"option_b":{"type":"string"},"faction_a":{"type":"string"},"faction_b":{"type":"string"}},)"
+        R"("option_a":{"type":"string"},"option_b":{"type":"string"},"faction_a":{"type":"string"},"faction_b":{"type":"string"},)"
+        R"("follows":{"type":"string"}},)"
         R"("required":["scene","question","option_a","option_b"]})";
 
     // a choice is kept as "scene\n\nquestion" (one column): the question alone is its last paragraph
@@ -1871,6 +1895,15 @@ namespace
     {
         size_t at = kept.rfind("\n\n");
         return at == std::string::npos ? kept : kept.substr(at + 2);
+    }
+
+    // the choice's source line in front of what is kept, and the rest
+    std::pair<std::string, std::string> FromOf(std::string const& kept)
+    {
+        if (kept.rfind("[[", 0) == 0)
+            if (size_t e = kept.find("]]\n\n"); e != std::string::npos)
+                return { kept.substr(2, e - 2), kept.substr(e + 4) };
+        return { "", kept };
     }
 
     void SaveSaga(ObjectGuid::LowType guid, Saga const& s)
@@ -2053,15 +2086,16 @@ namespace
         o << "You are the storyteller of an endless tale in World of Warcraft. Its hero: " << HeroLine(p) << ". The saga \""
           << s.title << "\": " << s.thread << "\n";
         if (!s.decisions.empty())
-            o << "Choices the hero made before: " << Tail(s.decisions, 300) << "\n";
+            o << "Choices the hero made before: " << Tail(s.decisions, 600) << "\n"
+                 "This choice must be new in kind: no dilemma like one of those above, in another dress.\n";
         std::string area = AreaName(p->GetAreaId()), zone = AreaName(p->GetZoneId());
         o << "Where the hero stands now: " << (area.empty() || area == zone ? zone : area + " in " + zone) << ".\n";
         if (mid)
             o << "Act " << s.actNo << " is under way: \"" << done.title << "\" - " << done.goal << " The hero has just handed in this"
                  " task to " << (teller.empty() ? std::string("the one who asked for it") : teller) << ": " << how << "\n"
                  "While the hero was away, something happened elsewhere that touches the saga, and " << (teller.empty() ? "that person"
-                 : teller) << " tells the hero of it now, as news (scouts caught, a letter found, a village asking for help). Does"
-                 " a real dilemma come of that news (what to do with a prisoner, whom to tell, which side to help, what to keep)?"
+                 : teller) << " tells the hero of it now, as news. Does a real dilemma come of that news, one that belongs to this saga,"
+                 " this place and these people?"
                  " Only if it truly fits the story: otherwise reply with an empty question, and the tale simply goes on.\n"
                  "If it fits, the hero must make a choice with weight, as in a good roleplaying game: two ways on, both"
                  " understandable, each with a price.\n";
@@ -2081,11 +2115,15 @@ namespace
              " peoples and places that exist in World of Warcraft; nothing the scene does not explain. No game terms.\n"
              "question: the question itself as the hero hears it from someone in the scene, one or two sentences.\n"
              "option_a and option_b: what the hero does, in the imperative, at most twelve words, clear enough to choose"
-             " without the scene, never giving away what follows from it (\"Let the troll scout go free\"). faction_a and faction_b: the name of a"
+             " without the scene, never giving away what follows from it. follows: if this choice grows out of one of the"
+             " hero's earlier choices, that earlier choice in a few words; otherwise empty. faction_a and faction_b: the name of a"
              " faction of Azeroth that would think better of the hero for that way (Stormwind, Ironforge, Darnassus, Gnomeregan"
              " Exiles, Orgrimmar, Thunder Bluff, Undercity, Darkspear Trolls, Argent Dawn, Cenarion Circle, Bloodsail Buccaneers,"
              " Ravenholdt ...), or empty. One JSON object.";
         s.deciding = true;
+        // the window names where the choice comes from (Chris, 25 Dec 2026: news, an act's end, a consequence)
+        s.from = mid ? (teller.empty() ? std::string("News, as you hand in your task") : "News from " + teller)
+                     : "The end of Act " + std::to_string(s.actNo) + ": " + done.title;
         ObjectGuid::LowType guid = p->GetGUID().GetCounter();
         if (!CoaChatBridge::GenerateJson(o.str(), 1400, ChoiceSchema, [guid](bool ok, std::string const& text)
             {
@@ -2114,12 +2152,16 @@ namespace
             }
         };
         // the add-on shows the words as they come: $N is the hero's name here, not the game's to fill in
-        std::string const ask = Named(p, s.question, true), a = Named(p, s.optA, true), b = Named(p, s.optB, true);
+        auto [from, body] = FromOf(s.question);
+        std::string const ask = Named(p, body, true), a = Named(p, s.optA, true), b = Named(p, s.optB, true);
+        if (!from.empty())
+            Whisper(p, "PJ\tDECIDEFROM\t" + Named(p, from, true).substr(0, 200));
         pieces("DECIDEQ", ask);
         pieces("DECIDEA", a);
         pieces("DECIDEB", b);
         Whisper(p, "PJ\tDECIDE\t" + a.substr(0, 80) + "\t" + b.substr(0, 80));
-        ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r A choice: " + ask + " |cffffd100.journey choose 1|r: "
+        ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + (from.empty() ? std::string("A choice") : from) + ": " +
+                                                    AskOf(ask) + " |cffffd100.journey choose 1|r: "
                                                     + a + ", |cffffd100.journey choose 2|r: " + b + ".");
     }
 
@@ -2157,6 +2199,10 @@ namespace
                 std::string scene = JsonField(text, "scene");
                 if (!s.question.empty() && scene.size() >= 40)
                     s.question = scene + "\n\n" + s.question;
+                std::string follows = JsonField(text, "follows");
+                if (!s.question.empty())   // kept in front of the scene: "[[from]]\n\nscene\n\nquestion"
+                    s.question = "[[" + (follows.size() >= 4 ? s.from + " - a consequence of your choice: " + follows.substr(0, 80)
+                                                            : s.from) + "]]\n\n" + s.question;
                 s.optA = JsonField(text, "option_a");
                 s.optB = JsonField(text, "option_b");
                 s.factionA = JsonField(text, "faction_a");
@@ -2248,7 +2294,8 @@ namespace
         if (!s.past.empty())
             o << "Before: " << Tail(s.past, 500) << "\n";
         if (!s.decisions.empty())
-            o << "The hero chose: " << Tail(s.decisions, 300) << "\n";
+            o << "The hero chose: " << Tail(s.decisions, 300) << "\n(The hero heard what led to those choices already: never"
+                 " tell it again, go on from what came of them.)\n";
         o << "Now act " << s.actNo << " of " << g_sc.acts << ": \"" << a.title << "\" - " << a.goal << " (foe: " << a.foe
           << "; where: " << a.where << ").\n";
         o << "The act's foe and place are the story's background. The task's own targets are only those in the list below:"
@@ -2489,6 +2536,8 @@ namespace
         jp.offerY = at ? at->GetPositionY() : p->GetPositionY();
         jp.lastGiver = q.giver;
         Apply(p, jp.q);
+        if (jp.pQuiet)
+            return;
         ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + jp.pGiverName + " has something to ask of you.");
         // the giver turns to the hero and waves him over, so he is found even behind a cart or a wall
         if (Creature* c = ObjectAccessor::GetCreature(*p, jp.pGiverGuid))
@@ -2828,7 +2877,8 @@ namespace
                     if (q.rewards.size() < 4)
                         q.rewards.push_back(r);
             }
-        SagaWritten(p, jp.pRole, q.title);
+        if (!jp.pNoSaga)
+            SagaWritten(p, jp.pRole, q.title);
         Offer(p, jp, q);
     }
 
@@ -3285,19 +3335,33 @@ namespace
         jp.wayShown = true;
     }
 
-    // The giver's two ways are written: laid out to the hero, or, broken, the first way becomes the task as usual.
+    std::string JsonQuote(std::string const& v)
+    {
+        std::string o = "\"";
+        for (char c : v)
+            if (c == '"' || c == '\\')
+                o += std::string("\\") + c;
+            else if (c == '\n')
+                o += "\\n";
+            else if (uint8(c) >= 0x20)
+                o += c;
+        return o + "\"";
+    }
+
+    // The giver's two ways are written: the scene goes to the giver's talk window, both ways stand under it as their
+    // tasks, named after what the hero would do (Chris, 25 Dec 2026). Broken, the first way becomes the task as usual.
     void WaysReady(Player* p, JPlayer& jp, bool ok, std::string const& raw)
     {
         std::string text = StripThoughts(raw);
         jp.wayScene = JsonField(text, "scene");
-        jp.wayA = JsonField(text, "way_a");
-        jp.wayB = JsonField(text, "way_b");
+        jp.wayA = Clean(JsonField(text, "way_a"));
+        jp.wayB = Clean(JsonField(text, "way_b"));
         jp.wayPickA = uint32(std::max(1, std::atoi(JsonField(text, "pick_a").c_str()))) - 1;
         jp.wayPickB = uint32(std::max(1, std::atoi(JsonField(text, "pick_b").c_str()))) - 1;
-        if (!ok || jp.wayScene.size() < 40 || jp.wayA.empty() || jp.wayB.empty() || Garbled(jp.wayScene) || jp.pChoices.empty() ||
-            jp.pWayChoices.empty())
+        auto asTask = [&](char const* why)
         {
-            LOG_INFO("module", "Personal Journey: the two ways for {} could not be used; the first is written as the task.", p->GetName());
+            LOG_INFO("module", "Personal Journey: the two ways for {} could not be used ({}); the first is written as the task.",
+                     p->GetName(), why);
             jp.wayStage = 0;
             CreatureTemplate const* gt = sObjectMgr->GetCreatureTemplate(jp.pGiver);
             if (!gt)
@@ -3308,16 +3372,80 @@ namespace
             g_at = jp.pAt;
             jp.pPrompt = BuildPrompt(p, jp, gt, jp.pGiverName, jp.q.type, jp.pChoices);
             WriteTask(p, jp);
-            return;
+        };
+        if (!ok || jp.wayScene.size() < 40 || jp.wayA.empty() || jp.wayB.empty() || Garbled(jp.wayScene) || jp.pChoices.empty() ||
+            jp.pWayChoices.empty() || Lower(jp.wayA) == Lower(jp.wayB))
+            return asTask(ok ? "the answer did not fit" : "no answer");
+        auto words = [&](char k, std::string const& title, uint32 pick)
+        {
+            std::string pre(1, k);
+            return "{\"pick\":" + std::to_string(pick + 1) + ",\"greeting\":\"\",\"title\":" + JsonQuote(title) +
+                   ",\"text\":" + JsonQuote(JsonField(text, (pre + "_text").c_str())) +
+                   ",\"objective\":" + JsonQuote(JsonField(text, (pre + "_objective").c_str())) +
+                   ",\"progress\":" + JsonQuote(JsonField(text, (pre + "_progress").c_str())) +
+                   ",\"done\":" + JsonQuote(JsonField(text, (pre + "_done").c_str())) + "}";
+        };
+        // both ways written on copies: a whole one goes on offer, then the other beside it
+        JPlayer a = jp;
+        a.wayStage = 0;
+        a.pRetried = true;   // no second asking for one way alone
+        Finish(p, a, true, words('a', jp.wayA, jp.wayPickA));
+        if (a.state != S_OFFERED)
+            return asTask("way A's words");
+        JPlayer b = a;
+        b.q = JQuest();
+        b.q.type = jp.pWayType;
+        b.pChoices = jp.pWayChoices;
+        b.pMixed = b.pCraft = b.pHeirloom = false;
+        b.pQuiet = b.pNoSaga = true;
+        b.state = S_PENDING;
+        Finish(p, b, true, words('b', jp.wayB, jp.wayPickB));
+        if (b.state != S_OFFERED)
+        {
+            Release(a, p->GetGUID().GetCounter());
+            return asTask("way B's words");
         }
-        jp.wayStage = 2;
-        jp.state = S_CHOOSING;
-        jp.wayAt = GameTime::GetGameTime().count();
-        jp.wayShown = false;
-        jp.offerMap = p->GetMapId();
-        jp.offerX = p->GetPositionX();
-        jp.offerY = p->GetPositionY();
-        ShowWays(p, jp);
+        jp = a;
+        jp.alt = b.q;
+        jp.recent = b.recent;
+        jp.wayStage = 0;
+        // the add-on puts the scene where the giver's greeting stands, while these two tasks are listed under it
+        std::string const scene = Named(p, jp.wayScene, jp.pNamed);
+        for (size_t at = 0; at < scene.size();)
+        {
+            size_t n = std::min<size_t>(200, scene.size() - at);
+            while (n > 1 && at + n < scene.size() && (static_cast<unsigned char>(scene[at + n]) & 0xC0) == 0x80)
+                --n;
+            Whisper(p, "PJ\tWSQ\t" + scene.substr(at, n));
+            at += n;
+        }
+        char guid[24];
+        std::snprintf(guid, sizeof(guid), "0x%016llX", static_cast<unsigned long long>(jp.pGiverGuid.GetRawValue()));
+        Whisper(p, "PJ\tWSNPC\t" + std::string(guid) + "\t" + jp.q.title + "\t" + jp.alt.title);
+        LOG_INFO("module", "Personal Journey: {} offers {} two ways: \"{}\" or \"{}\".", jp.pGiverName, p->GetName(), jp.q.title,
+                 jp.alt.title);
+    }
+
+    // One of the giver's two ways was taken: that one is the task, the other goes away, and the pick is remembered.
+    void TakeWay(Player* p, JPlayer& jp, uint32 shell)
+    {
+        if (shell != jp.q.shell && shell != jp.alt.shell)
+            return;
+        bool second = shell == jp.alt.shell;
+        if (second)
+            std::swap(jp.q, jp.alt);
+        std::string const took = jp.q.title, left = jp.alt.title;
+        DropAlt(jp, p->GetGUID().GetCounter());
+        PlayerAccess::Marks(p);
+        Whisper(p, "PJ\tWSGONE");
+        CoaChatBridge::Record(p, jp.pGiver, std::string(p->GetName()) + " chose to " + Lower(took) + " for " + jp.pGiverName +
+                              ", rather than " + Lower(left) + ".", 3);
+        if (g_sc.on)
+        {
+            Saga& saga = g_sagas[p->GetGUID().GetCounter()];
+            saga.decisions += "\nFor " + jp.pGiverName + ": " + took + " (not: " + left + ")";
+            SaveSaga(p->GetGUID().GetCounter(), saga);
+        }
     }
 
     // .journey way 1|2: the hero picks one of the giver's ways, and the task is written from it
@@ -3518,6 +3646,8 @@ namespace
                 bool away = p->GetMapId() != jp.offerMap || p->GetDistance2d(jp.offerX, jp.offerY) > 150.0f;
                 if (away || now - jp.offeredAt > time_t(g_cfg.offerSeconds))
                 {
+                    if (jp.alt.shell)
+                        Whisper(p, "PJ\tWSGONE");
                     Release(jp, guid);
                     jp.nextTry = now + 20;
                     PlayerAccess::Marks(p);
@@ -3781,7 +3911,7 @@ namespace
         g_sc.actTasks = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("PersonalJourney.Saga.ActTasks", 5), 2, 15);
         g_sc.decisions = sConfigMgr->GetOption<bool>("PersonalJourney.Saga.Choices", true);
         g_sc.decisionRep = sConfigMgr->GetOption<int32>("PersonalJourney.Saga.ChoiceReputation", 250);
-        g_sc.midChance = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.Saga.MidActChoice", 30));
+        g_sc.midChance = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.Saga.MidActChoice", 15));
         EventConfig();
         g_cfg.heirloomEvery = sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomEvery", 12);
         g_cfg.reputation = sConfigMgr->GetOption<bool>("PersonalJourney.Reputation", true);
@@ -4061,6 +4191,8 @@ public:
                 SaveSides(it->first, it->second);
                 return;
             }
+        if (it != g_players.end() && it->second.alt.shell)
+            TakeWay(player, it->second, quest->GetQuestId());
         if (it == g_players.end() || it->second.q.shell != quest->GetQuestId())
         {
             auto l = g_lent.find(quest->GetQuestId());   // a party member took the owner's task
@@ -4311,6 +4443,9 @@ public:
                 }
         if (!jp || !jp->enabled || (jp->state != S_OFFERED && jp->state != S_PENDING))
             return true;
+        // one of two ways put back: the hero is still choosing (walking away lets both lapse)
+        if (jp->alt.shell && (named.empty() || named == jp->q.title || named == jp->alt.title))
+            return true;
         Player* p = handler->GetSession()->GetPlayer();
         jp->declinedType = jp->q.type;
         jp->declinedTarget = jp->q.target;
@@ -4365,7 +4500,7 @@ public:
             handler->SendSysMessage("|cffe6c35c[Journey]|r Act " + std::to_string(s.actNo) + " of " + std::to_string(g_sc.acts) + ": " +
                                     s.acts.front().title + " - " + s.acts.front().goal);
         if (!s.question.empty())
-            handler->SendSysMessage("|cffe6c35c[Journey]|r A choice waits: " + s.question + " (.journey choose 1: " + s.optA +
+            handler->SendSysMessage("|cffe6c35c[Journey]|r A choice waits: " + AskOf(s.question) + " (.journey choose 1: " + s.optA +
                                     ", .journey choose 2: " + s.optB + ")");
         return true;
     }

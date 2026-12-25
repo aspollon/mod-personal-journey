@@ -92,14 +92,14 @@ PersonalJourney.Battlegrounds = 1
 #                     deed (at most one per act; the model leaves it out where no real dilemma fits). 0 = only after
 #                     the climax.
 #                     Plan = 0: the older loose stories (PersonalJourney.Saga below) instead.
-#        Default:     1, 6, 5, 1, 250, 30
+#        Default:     1, 6, 5, 1, 250, 15
 
 PersonalJourney.Saga.Plan = 1
 PersonalJourney.Saga.Acts = 6
 PersonalJourney.Saga.ActTasks = 5
 PersonalJourney.Saga.Choices = 1
 PersonalJourney.Saga.ChoiceReputation = 250
-PersonalJourney.Saga.MidActChoice = 30
+PersonalJourney.Saga.MidActChoice = 15
 
 #    PersonalJourney.Events.Enable
 #    PersonalJourney.Events.Chance
@@ -241,8 +241,9 @@ PersonalJourney.Travel.After = 5
 #    PersonalJourney.TwoWays.Chance
 #        Description: Percent of tasks where the quest giver tells of a trouble and names two ways to meet it (hunt the
 #                     beasts, or carry word to someone who can help; scout a place, or gather what is needed ...). The
-#                     hero picks one in the choice window (or .journey way 1|2), and only then is the task written,
-#                     following from that pick. The pick is remembered (in the saga, and by the people around). Not for
+#                     giver's talk window tells the trouble, and the two ways stand under it as the giver's tasks,
+#                     named after what the hero would do; taking one is the pick, the other goes away. The pick is
+#                     remembered (in the saga, and by the people around). Not for
 #                     tasks asked for in a talk, journeys, heirlooms or an act's climax. 0 switches it off.
 #        Default:     35
 PersonalJourney.TwoWays.Chance = 35

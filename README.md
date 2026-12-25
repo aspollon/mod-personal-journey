@@ -45,8 +45,13 @@ Money and experience are the server's. Without a language model, or when it is b
 
 **Two ways.** Now and then (`PersonalJourney.TwoWays.Chance`, 35%) the giver first tells of a trouble in their own
 words and names two ways to meet it, each a different kind of work (hunt the beasts, or carry word to someone who can
-help). You pick one in the choice window, and the task is written from that pick. The pick is remembered by the saga
-and by the people around.
+help). Talk to them: their window tells the trouble where their greeting would stand, and the two ways are listed
+under it as their tasks, named after what you would do. Taking one is your pick; the other goes away. The pick is
+remembered by the saga and by the people around.
+
+**Saga choices.** At an act's end, and now and then when you hand in a task (`PersonalJourney.Saga.MidActChoice`, 15%),
+the saga asks for a choice in a window of its own. Its top line says where it comes from: news someone tells you, the
+end of an act, or a consequence of an earlier choice.
 
 **Trades.** Now and then an everyday errand asks you to make something with a trade you learned - bread for the
 village, bandages for the guards (`PersonalJourney.Craft.Chance`, 15%). The server reads your trades and recipes

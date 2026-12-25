@@ -1,5 +1,6 @@
--- The saga's choices (an act ends, or news comes) and a quest giver's two ways: the server sends the scene and both
--- ways in pieces (addon messages being short); a click answers with .journey choose 1|2 or .journey way 1|2.
+-- The saga's choices (an act ends, or news comes): the server sends where it comes from, the scene and both ways in
+-- pieces (addon messages being short); a click answers with .journey choose 1|2. A quest giver's two ways go into
+-- the giver's own talk window instead (WSQ/WSNPC); the older WAY window stays for an older realm.
 local PREFIX = "PJ"
 
 local W, PAD = 580, 26
@@ -20,6 +21,10 @@ tinsert(UISpecialFrames, "PersonalJourneyChoice")   -- Escape puts it away; the 
 local head = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 head:SetPoint("TOP", 0, -20)
 head:SetText("A Choice")
+-- where the choice comes from: news someone tells, an act's end, a consequence of an earlier choice
+local source = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+source:SetPoint("TOP", head, "BOTTOM", 0, -4)
+source:SetTextColor(0.85, 0.75, 0.55)
 
 -- a font string wraps only with a width and a height: measured after the text is set
 local function Wrap(fs, width, s)
@@ -64,13 +69,19 @@ local function Way(n)
 end
 local a, b = Way(1), Way(2)
 
-local function Show(q, optA, optB, title, command)
+local function Show(q, optA, optB, title, command, from)
   head:SetText(title or "A Choice")
   f.command = command or ".journey choose"
   -- the realm sends "scene\n\nquestion"; an older one the question alone
   local story, ask = q:match("^(.*)\n\n(.-)$")
   if not story then story, ask = "", q end
   local y = 48
+  if from and from ~= "" then
+    source:SetWidth(W - 2 * PAD); source:SetText(from); source:Show()
+    y = y + math.ceil(source:GetStringHeight()) + 8
+  else
+    source:Hide()
+  end
   scene:ClearAllPoints(); scene:SetPoint("TOP", f, "TOP", 0, -y)
   if story ~= "" then
     y = y + Wrap(scene, W - 2 * PAD, story) + 12
@@ -92,7 +103,35 @@ local function Show(q, optA, optB, title, command)
   PlaySound("igQuestListOpen")
 end
 
-local question, wayA, wayB = "", "", ""
+local question, wayA, wayB, from = "", "", "", ""
+
+-- A quest giver's two ways: their scene stands where their greeting would, and the two ways are the tasks listed
+-- under it, named after what the hero would do. Shown only while both are listed for that very giver.
+local ways = { scene = "", npc = nil, a = nil, b = nil, pending = "" }
+local function Listed(titles)
+  local hits = 0
+  for _, t in ipairs(titles) do if t == ways.a or t == ways.b then hits = hits + 1 end end
+  return hits > 0
+end
+local function TellWays(fs, titles)
+  if ways.npc and UnitGUID("npc") == ways.npc and ways.scene ~= "" and fs and Listed(titles) then
+    fs:SetText(ways.scene)
+  end
+end
+local gossip = CreateFrame("Frame")
+gossip:RegisterEvent("GOSSIP_SHOW")
+gossip:RegisterEvent("QUEST_GREETING")
+gossip:SetScript("OnEvent", function(_, event)
+  local titles = {}
+  if event == "GOSSIP_SHOW" then
+    local list = { GetGossipAvailableQuests() }
+    for i = 1, #list, 5 do titles[#titles + 1] = list[i] end
+    TellWays(GossipGreetingText, titles)
+  else
+    for i = 1, GetNumAvailableQuests() do titles[#titles + 1] = GetAvailableTitle(i) end
+    TellWays(GreetingText, titles)
+  end
+end)
 local giverScene, giverA, giverB = "", "", ""
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("CHAT_MSG_ADDON")
@@ -110,6 +149,19 @@ ev:SetScript("OnEvent", function(_, _, prefix, msg, _, sender)
   if part then wayA = wayA .. part return end
   part = msg:match("^DECIDEB\t(.*)$")
   if part then wayB = wayB .. part return end
+  part = msg:match("^WSQ\t(.*)$")
+  if part then ways.pending = ways.pending .. part return end
+  local npc, ta, tb = msg:match("^WSNPC\t([^\t]*)\t([^\t]*)\t(.*)$")
+  if npc then
+    ways.scene, ways.npc, ways.a, ways.b, ways.pending = ways.pending, npc, ta, tb, ""
+    return
+  end
+  if msg == "WSGONE" then
+    ways.scene, ways.npc, ways.a, ways.b, ways.pending = "", nil, nil, nil, ""
+    return
+  end
+  part = msg:match("^DECIDEFROM\t(.*)$")
+  if part then from = part return end
   part = msg:match("^WAYQ\t(.*)$")
   if part then giverScene = giverScene .. part return end
   part = msg:match("^WAYA\t(.*)$")
@@ -119,7 +171,7 @@ ev:SetScript("OnEvent", function(_, _, prefix, msg, _, sender)
   local giver = msg:match("^WAY\t(.*)$")
   if giver then
     -- a quest giver's trouble, told in their own words, and the two ways they named
-    Show(giverScene .. "\n\nWhich way will you take?", giverA, giverB, giver, ".journey way")
+    Show(giverScene .. "\n\nWhich way will you take?", giverA, giverB, giver, ".journey way", nil)
     giverScene, giverA, giverB = "", "", ""
     return
   end
@@ -130,8 +182,8 @@ ev:SetScript("OnEvent", function(_, _, prefix, msg, _, sender)
   local optA, optB = msg:match("^DECIDE\t([^\t]*)\t(.*)$")
   if optA then
     -- whole options came in pieces; an older realm sends only the short ones here
-    Show(question, wayA ~= "" and wayA or optA, wayB ~= "" and wayB or optB)
-    question, wayA, wayB = "", "", ""
+    Show(question, wayA ~= "" and wayA or optA, wayB ~= "" and wayB or optB, nil, nil, from)
+    question, wayA, wayB, from = "", "", "", ""
   elseif msg == "DECIDED" then
     if f.command ~= ".journey way" then f:Hide() end
   end
