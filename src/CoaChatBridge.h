@@ -210,6 +210,20 @@ namespace CoaChatBridge
         return fn && p ? fn(p, partner) : std::string();
     }
 
+    // Whether the partner was ever told the player's name (true without the module: nothing keeps it from them).
+    using NameKnownFn = std::function<bool(Player* p, std::string const& partner)>;
+    inline NameKnownFn& NameKnower()
+    {
+        static NameKnownFn fn;
+        return fn;
+    }
+
+    inline bool KnowsName(Player* p, std::string const& partner)
+    {
+        NameKnownFn& fn = NameKnower();
+        return fn && p ? fn(p, partner) : true;
+    }
+
     // Something between them changes it: a task done for the partner (+25), a kind or a rude letter. `name` is the
     // partner's. Whoever shares a deed or a letter knows the player's name from then on.
     using StandingAddFn = std::function<void(Player* p, std::string const& partner, std::string const& name, int32_t delta)>;

@@ -167,6 +167,7 @@ namespace
         uint32 failStreak = 0;
         uint32 zoneStreak = 0, lastZone = 0;   // tasks done in a row in one zone (not saved)
         bool pTravel = false;           // the task being written is a journey
+        bool pNamed = true;             // the giver was told the hero's name: otherwise no $N in their words
         time_t takePrepAt = 0;          // handed in: the prepared task is offered on the next tick          // answers in a row that could not be used: the wait grows
         bool prepReady = false, prepOk = false;
         std::string prepText;
@@ -946,8 +947,13 @@ namespace
           << ".\n";
         ChrRacesEntry const* race = sChrRacesStore.LookupEntry(p->getRace());
         ChrClassesEntry const* cls = sChrClassesStore.LookupEntry(p->getClass());
-        s << "The hero: a " << (race ? race->name[0] : "") << " " << (cls ? cls->name[0] : "") << ", " << SideWord(p) << ". Wherever you use the hero's"
-             " name, write $N exactly (the game puts the name in); never give the hero any other name.\n";
+        s << "The hero: a " << (race ? race->name[0] : "") << " " << (cls ? cls->name[0] : "") << ", " << SideWord(p) << ".";
+        if (jp.pNamed)
+            s << " Wherever you use the hero's name, write $N exactly (the game puts the name in); never give the hero any"
+                 " other name.\n";
+        else   // what the giver has never been told, they cannot say
+            s << " The quest giver has never been told the hero's name: never write $N or any name for the hero; call them"
+                 " traveller, friend or stranger, or by what can be seen of them.\n";
         s << SheetLine(p);
         if (jp.story.empty())
             s << "Their story so far: this is the start of their journey.\n";
@@ -1052,10 +1058,12 @@ namespace
         s << "The TEXT tells a little story in three to five sentences: what happened, who is affected, why it matters to"
              " the giver. The DONE line answers what the hero did and closes that story in one or two sentences.\n";
         s << "The GREETING is the first thing the giver calls out to catch the hero's eye as they pass: one short,"
-             " natural sentence in the giver's own voice, with $N, that fits who the giver is and what weighs on them.\n";
+             " natural sentence in the giver's own voice" << (jp.pNamed ? ", with $N," : ", without any name for the hero,")
+          << " that fits who the giver is and what weighs on them.\n";
         s << "Make it fit the giver's role and, if there is one, continue their story. Do not think out loud, do not explain."
              " Reply with one JSON object and nothing else, its fields filled with your own words, like this example:\n"
-             "{\"pick\": 2, \"greeting\": \"$N, over here! You look like you can keep your head in a fire.\", "
+             "{\"pick\": 2, \"greeting\": \"" << (jp.pNamed ? "$N, over here!" : "You there, over here!")
+          << " You look like you can keep your head in a fire.\", "
              "\"title\": \"Smoke over the Old Mill\", "
              "\"text\": \"Something has been setting fires near the old mill, and my men are spread thin. Will you look into it?\", "
              "\"objective\": \"Find out who is setting fires near the old mill.\", "
@@ -1085,7 +1093,7 @@ namespace
         s << "WAY B - " << TaskMenu(jp, jp.pWayType, jp.pWayChoices);
         s << "Speak only of the creatures and places in these lists, as what they are; never add monsters, crypts, tombs"
              " or ruins they do not name.\n"
-             "scene: the giver's own words to the hero ($N), in the first person, four to six sentences: what troubles them"
+             "scene: the giver's own words to the hero, in the first person, four to six sentences: what troubles them"
              " and why it matters, tied to what went before; then the two ways it could be met, and what each would cost,"
              " risk or mean to someone - without telling how either ends. One cause, one trouble: both ways answer the same"
              " need. Only words the giver speaks: no actions, and never what the hero does or feels.\n"
@@ -2333,6 +2341,26 @@ namespace
 
     // ---- making a quest --------------------------------------------------------------------------------------
 
+    // a line written for someone who knows the name, made fit for one who does not
+    void Unnamed(std::string& line)
+    {
+        for (char const* n : { "$N", "$n" })
+        {
+            for (std::string const& form : { std::string(", ") + n, std::string(" ") + n + ",", std::string(" ") + n + "!" })
+                for (size_t at; (at = line.find(form)) != std::string::npos;)
+                    line.replace(at, form.size(), form.back() == ',' ? "," : form.back() == '!' ? "!" : "");
+            for (std::string const& form : { std::string(n) + ", ", std::string(n) + "! " })
+                for (size_t at; (at = line.find(form)) != std::string::npos;)
+                {
+                    line.erase(at, form.size());
+                    if (at < line.size())
+                        line[at] = char(std::toupper(uint8(line[at])));
+                }
+            for (size_t at; (at = line.find(n)) != std::string::npos;)
+                line.replace(at, 2, "stranger");
+        }
+    }
+
     void Offer(Player* p, JPlayer& jp, JQuest q)
     {
         q.shell = FreeShell(q.type);
@@ -2343,6 +2371,9 @@ namespace
             return;
         }
         q.zone = p->GetZoneId();
+        if (!jp.pNamed)
+            for (std::string* line : { &q.greeting, &q.text, &q.objective, &q.progress, &q.done })
+                Unnamed(*line);
         jp.q = q;
         jp.state = S_OFFERED;
         jp.offeredAt = GameTime::GetGameTime().count();
@@ -2363,7 +2394,10 @@ namespace
                 // the model's own call; a few plain ones when it gave none
                 static char const* const plain[] = { "$N! A moment of your time, if you would.", "$N, over here!",
                     "You there, $N! I could use someone like you.", "$N! Have you a moment?", "Hold a moment, $N. I need a hand." };
-                std::string line = q.greeting.size() >= 6 && q.greeting.size() <= 160 ? q.greeting : plain[Rand(0, 4)];
+                static char const* const stranger[] = { "You there! A moment of your time, if you would.", "Over here, friend!",
+                    "Traveller! I could use someone like you.", "You! Have you a moment?", "Hold a moment, stranger. I need a hand." };
+                std::string line = q.greeting.size() >= 6 && q.greeting.size() <= 160 ? q.greeting
+                                 : jp.pNamed ? plain[Rand(0, 4)] : stranger[Rand(0, 4)];
                 for (size_t at; (at = line.find("$N")) != std::string::npos;)
                     line.replace(at, 2, p->GetName());
                 for (size_t at; (at = line.find("$n")) != std::string::npos;)
@@ -2673,8 +2707,16 @@ namespace
 
     // Everything a task needs but the words: kind, choices, giver; the prompt for the model. Measured from g_at.
     // Empty when there is nothing to offer around there.
+    // whether this giver was ever told the hero's name (a giver not standing here: by their kind)
+    bool KnowsHero(Player* p, CreatureTemplate const* gt, ObjectGuid giverGuid)
+    {
+        Creature const* c = giverGuid.IsEmpty() ? nullptr : ObjectAccessor::GetCreature(*p, giverGuid);
+        return CoaChatBridge::KnowsName(p, c ? CoaChatBridge::NpcKey(c) : "n" + std::to_string(gt->Entry));
+    }
+
     std::string Plan(Player* p, JPlayer& jp, CreatureTemplate const* gt, std::string const& giverName, ObjectGuid giverGuid)
     {
+        jp.pNamed = KnowsHero(p, gt, giverGuid);
         bool const asked = jp.pWant < J_TYPES || !jp.pAsk.empty();   // a task asked for in a talk has its way already
         jp.pWayType = 255;
         jp.pWayChoices.clear();
@@ -3073,6 +3115,7 @@ namespace
         jp.pGiver = fut->pGiver;
         jp.pGiverName = CoaChatBridge::NpcName(giver);
         jp.pGiverGuid = giver->GetGUID();
+        jp.pNamed = CoaChatBridge::KnowsName(p, CoaChatBridge::NpcKey(giver));   // written ahead by their kind; now by them
         CoaChatBridge::NpcMet(p, giver);   // a task from them: the hero knows their name now
         jp.pAt = fut->pAt;
         jp.pChoices = fut->pChoices;
