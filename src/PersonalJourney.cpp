@@ -1840,17 +1840,17 @@ namespace
         std::vector<std::string> foes, places;
         int32 lvl = int32(p->GetLevel());
         // nearest first: the spawn table's own order would always offer the same corner of a zone
-        std::vector<std::pair<float, Prey const*>> near;
+        std::vector<std::pair<float, Prey const*>> closest;
         for (Prey const& s : g_prey)
         {
             float d = std::hypot(s.x - p->GetPositionX(), s.y - p->GetPositionY());
             if (s.map != p->GetMapId() || d > 1500.0f || int32(s.maxLevel) < lvl - 6 || int32(s.minLevel) > lvl + 6 ||
                 g_preyCount[s.entry] < 3)
                 continue;
-            near.push_back({ d, &s });
+            closest.push_back({ d, &s });
         }
-        std::sort(near.begin(), near.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
-        for (auto const& n : near)
+        std::sort(closest.begin(), closest.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
+        for (auto const& n : closest)
         {
             Prey const& s = *n.second;
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s.entry);
@@ -3767,11 +3767,11 @@ public:
         {
             // who takes the task back tells any news: the one standing here, by their own name
             std::string teller;
-            std::list<Creature*> near;
+            std::list<Creature*> around;
             GiverCheck check{ player, 30.0f };
-            Acore::CreatureListSearcher<GiverCheck> searcher(player, near, check);
+            Acore::CreatureListSearcher<GiverCheck> searcher(player, around, check);
             Cell::VisitObjects(player, searcher, 30.0f);
-            for (Creature* c : near)
+            for (Creature* c : around)
                 if (c->GetEntry() == jp.q.ender)
                     teller = CoaChatBridge::NpcName(c);
             if (teller.empty())
