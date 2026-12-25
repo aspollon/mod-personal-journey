@@ -374,6 +374,21 @@ namespace CoaChatBridge
         TaskReadyFn& fn = TaskReadier();
         return fn && p && fn(p);
     }
+
+    // What a request from the talk could really be around the player, one kind per line ("hunt: Frostmane Troll near
+    // Frostmane Hold"); "" when nothing. A speaker may only ask for these, never for things it makes up.
+    using TaskOptionsFn = std::function<std::string(Player* p)>;
+    inline TaskOptionsFn& TaskOptioner()
+    {
+        static TaskOptionsFn fn;
+        return fn;
+    }
+
+    inline std::string TaskOptions(Player* p)
+    {
+        TaskOptionsFn& fn = TaskOptioner();
+        return fn && p ? fn(p) : std::string();
+    }
 }
 
 #endif

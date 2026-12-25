@@ -2790,6 +2790,20 @@ namespace
         if (jp.pRole == 3 && jp.pWant >= J_TYPES)   // the act's climax: one strong foe, or a dungeon's master
             jp.pWant = !kinds[J_DUNGEON].empty() && Rand(1, 100) <= 40 ? uint8(J_DUNGEON) : !kinds[J_BOUNTY].empty() ? uint8(J_BOUNTY) :
                        !kinds[J_DUNGEON].empty() ? uint8(J_DUNGEON) : uint8(J_KILL);
+        // the talk named one of the real targets it was offered: that one, not merely its kind
+        if (jp.pWant < J_TYPES && !jp.pAsk.empty() && !kinds[jp.pWant].empty())
+        {
+            std::string const asked = Lower(jp.pAsk);
+            std::vector<Choice> named;
+            for (Choice const& ch : kinds[jp.pWant])
+            {
+                std::string n = Lower(ch.name.substr(0, ch.name.find(" <")));
+                if (n.size() >= 4 && asked.find(n) != std::string::npos)
+                    named.push_back(ch);
+            }
+            if (!named.empty())
+                kinds[jp.pWant] = named;
+        }
         if (jp.pWant < J_TYPES && !kinds[jp.pWant].empty())   // what the giver asked for in the talk
             for (uint8 t = 0; t < J_TYPES; ++t)
                 if (t != jp.pWant)
@@ -3534,6 +3548,38 @@ namespace
 
     // A creature asked the hero for help in a conversation (mod-ollama-chat-coa): the next task is that request, from
     // that creature, written now. Not while a task is being written, offered or done.
+    // The real things a talk may ask for around the hero (kept a minute: the path checks behind them cost).
+    std::string TaskOptions(Player* p)
+    {
+        struct Cached { time_t at = 0; uint16 map = 0; float x = 0, y = 0; std::string text; };
+        static std::unordered_map<ObjectGuid::LowType, Cached> cache;
+        time_t now = GameTime::GetGameTime().count();
+        Cached& c = cache[p->GetGUID().GetCounter()];
+        if (now - c.at < 60 && c.map == p->GetMapId() && std::hypot(c.x - p->GetPositionX(), c.y - p->GetPositionY()) < 60.0f)
+            return c.text;
+        Origin keep = g_at;
+        g_at = OriginAt(p->GetMapId(), p->GetPositionX(), p->GetPositionY(), p->GetPositionZ());
+        std::vector<Choice> prey = HuntChoices(p, false);
+        std::vector<Choice> gather = GatherChoices(prey), visit = VisitChoices(p, 0), explore = ExploreChoices(p);
+        g_at = keep;
+        std::ostringstream o;
+        auto line = [&o](char const* kind, std::vector<Choice> const& list, auto describe)
+        {
+            if (list.empty())
+                return;
+            o << kind << ": ";
+            for (size_t i = 0; i < list.size() && i < 4; ++i)
+                o << (i ? "; " : "") << describe(list[i]);
+            o << "\n";
+        };
+        line("hunt", prey, [](Choice const& ch) { return ch.name + " near " + ch.where; });
+        line("gather", gather, [](Choice const& ch) { return ch.name + " (carried by " + ch.where + ")"; });
+        line("deliver", visit, [](Choice const& ch) { return "word to " + ch.name + " in " + ch.where; });
+        line("scout", explore, [](Choice const& ch) { return ch.name; });
+        c = Cached{ now, uint16(p->GetMapId()), p->GetPositionX(), p->GetPositionY(), o.str() };
+        return c.text;
+    }
+
     bool TakeTask(Player* p, Creature* giver, std::string const& kind, std::string const& ask)
     {
         if (!p || !giver || !p->GetSession() || p->GetSession()->IsBot())
@@ -3577,6 +3623,7 @@ public:
     {
         LoadWorldData();
         CoaChatBridge::TaskTaker() = TakeTask;
+        CoaChatBridge::TaskOptioner() = TaskOptions;
         CoaChatBridge::TaskReadier() = [](Player* p)
         {
             auto it = p ? g_players.find(p->GetGUID().GetCounter()) : g_players.end();
