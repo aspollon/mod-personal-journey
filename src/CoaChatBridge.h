@@ -405,6 +405,20 @@ namespace CoaChatBridge
         TaskOptionsFn& fn = TaskOptioner();
         return fn && p ? fn(p) : std::string();
     }
+
+    // The lore of a zone by its id (mod-ollama-chat-coa keeps it for the bots): two or three sentences, "" if none.
+    using ZoneLoreFn = std::function<std::string(uint32_t zoneId)>;
+    inline ZoneLoreFn& ZoneLorer()
+    {
+        static ZoneLoreFn fn;
+        return fn;
+    }
+
+    inline std::string ZoneLore(uint32_t zoneId)
+    {
+        ZoneLoreFn& fn = ZoneLorer();
+        return fn ? fn(zoneId) : std::string();
+    }
 }
 
 #endif

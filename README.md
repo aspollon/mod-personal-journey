@@ -53,6 +53,13 @@ remembered by the saga and by the people around.
 the saga asks for a choice in a window of its own. Its top line says where it comes from: news someone tells you, the
 end of an act, or a consequence of an earlier choice.
 
+**Sagas with a story.** Each saga has a villain with a motive, stakes and an ally, and leaves a thread open for a
+later one. Its acts lead through any land fit for your level, using the lore the bots know of every zone; each act has
+four or five stations that follow from one another, and a situation that every deed changes - the next task grows
+from what the last one brought. How far your name has spread decides who asks you and how big the matter is: common
+folk first, kings much later. `.journey saga` shows it all. Scouting only sends you where your map is still dark,
+word is never carried a few steps, and the world hears of a deed only once it is done.
+
 **Trades.** Now and then an everyday errand asks you to make something with a trade you learned - bread for the
 village, bandages for the guards (`PersonalJourney.Craft.Chance`, 15%). The server reads your trades and recipes
 itself, and someone in a talk may ask for it too.

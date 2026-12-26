@@ -674,13 +674,19 @@ namespace
     std::vector<Choice> VisitChoices(Player* p, uint32 giverEntry)
     {
         FactionTemplateEntry const* mine = p->GetFactionTemplateEntry();
-        std::vector<Spot const*> nearby;
+        std::vector<Spot const*> nearby, giver;
+        for (Spot const& s : g_givers)
+            if (s.map == g_at.map && s.entry == giverEntry)
+                giver.push_back(&s);
         for (Spot const& s : g_givers)
         {
             if (s.map != g_at.map || s.entry == giverEntry)
                 continue;
             float d = Dist(s.x, s.y);
             if (d < g_cfg.talkMin || d > g_cfg.talkMax)
+                continue;
+            // far from the giver too, not only from where the task was planned: no word carried across a square
+            if (std::any_of(giver.begin(), giver.end(), [&](Spot const* g) { return std::hypot(g->x - s.x, g->y - s.y) < g_cfg.talkMin; }))
                 continue;
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(s.entry);
             FactionTemplateEntry const* theirs = t ? sFactionTemplateStore.LookupEntry(t->faction) : nullptr;
@@ -708,13 +714,13 @@ namespace
     // Someone in another land who needs word: any zone on any continent the hero is high enough for (World Journey
     // sets each zone's floor in its creatures), friendly people only. Not walked: boats, zeppelins and flights count.
     // Two of the nearest zones on this continent, then two from anywhere.
-    std::vector<Choice> TravelChoices(Player* p, uint32 giverEntry)
+    std::vector<Choice> TravelChoices(Player* p, uint32 giverEntry, uint32 onlyZone = 0)
     {
         FactionTemplateEntry const* mine = p->GetFactionTemplateEntry();
         std::unordered_map<uint32, std::vector<Spot const*>> byZone;
         for (Spot const& s : g_givers)
         {
-            if (!s.zone || s.zone == g_at.zone || s.entry == giverEntry)
+            if (!s.zone || s.zone == g_at.zone || s.entry == giverEntry || (onlyZone && s.zone != onlyZone))
                 continue;
             MapEntry const* m = sMapStore.LookupEntry(s.map);
             if (!m || m->Instanceable())
@@ -802,6 +808,18 @@ namespace
         return out;
     }
 
+    // the area is still dark on the hero's map: a scout's errand there tells something new
+    bool Explored(Player* p, uint32 area)
+    {
+        AreaTableEntry const* a = sAreaTableStore.LookupEntry(area);
+        if (!a || a->exploreFlag == 0)
+            return false;
+        uint32 offset = a->exploreFlag / 32;
+        if (offset >= PLAYER_EXPLORED_ZONES_SIZE)
+            return false;
+        return p->GetUInt32Value(PLAYER_EXPLORED_ZONES_1 + offset) & (1u << (a->exploreFlag % 32));
+    }
+
     std::vector<Choice> ExploreChoices(Player* p, bool loose = false)
     {
         uint32 here = g_at.area;
@@ -820,7 +838,7 @@ namespace
         {
             Spot const& s = spots[i];
             uint32 area = sMapMgr->GetAreaId(PHASEMASK_NORMAL, s.map, s.x, s.y, s.z);
-            if (!area || seen.count(area) || AreaName(area).empty() ||
+            if (!area || seen.count(area) || AreaName(area).empty() || Explored(p, area) ||
                 (loose ? !Suits(p, s.map, s.x, s.y) : !Reachable(p, s.map, s.x, s.y, s.z)))
                 continue;
             seen.insert(area);
@@ -978,7 +996,7 @@ namespace
         R"("b_text","b_objective","b_progress","b_done"]})";
     std::string const QuestSchema = R"({"type":"object","properties":{"pick":{"type":"integer"},"greeting":{"type":"string"},)"
         R"("title":{"type":"string"},"text":{"type":"string"},"objective":{"type":"string"},"progress":{"type":"string"},)"
-        R"("done":{"type":"string"},"story":{"type":"string","enum":["on","end"]}},)"
+        R"("done":{"type":"string"},"story":{"type":"string","enum":["on","end"]},"aftermath":{"type":"string"}},)"
         R"("required":["pick","greeting","title","text","objective","progress","done"]})";
 
     // One field of a flat JSON object: a string (escapes undone) or a number as text; empty when it is not there.
@@ -1177,6 +1195,9 @@ namespace
                              : "spoken by the quest giver.") << "\n";
         if (jp.arcLen)
             s << "story is \"on\" when the story goes on after this task, \"end\" when this task ends it.\n";
+        if (SagaOn() && jp.pRole)
+            s << "aftermath: one sentence, a plain fact of how things stand once this task is done (what is won, learned or"
+                 " changed in this place), for the saga to go on from.\n";
         return s.str();
     }
 
@@ -1856,12 +1877,14 @@ namespace
     // next one begins from it. An act is a handful of tasks: main ones that carry it, small local ones between, and a
     // climax. After a climax the hero makes a choice with consequences; the story goes on from that choice.
 
-    struct Act { std::string title, goal, foe, where; };
+    struct Act { std::string title, goal, foe, where, steps; uint32 zone = 0; std::string start; };   // steps: " > " between; start: how things stand when it begins
     struct Saga
     {
         uint32 no = 0;                 // 0: none planned yet
         std::string title, thread, past, decisions;
         std::string from;   // where the choice being written comes from, for its window
+        std::string villain, stakes, situation, cast, threads;   // the story behind it (character_personal_journey_story)
+        std::unordered_map<std::string, std::string> aftermath;  // a saga task's title -> what changes once it is done
         std::vector<Act> acts;         // the current act first, then the planned ones
         uint32 actNo = 1;              // the current act within the saga
         uint32 written = 0;            // tasks written in the current act
@@ -1881,10 +1904,14 @@ namespace
     struct SagaCfg { bool on = true; uint32 acts = 6, actTasks = 5; bool decisions = true; int32 decisionRep = 250; uint32 midChance = 15; } g_sc;
 
     std::string const PlanSchema = R"({"type":"object","properties":{"saga_title":{"type":"string"},"thread":{"type":"string"},)"
+        R"("villain":{"type":"string"},"stakes":{"type":"string"},"ally":{"type":"string"},"loose_end":{"type":"string"},)"
         R"("act1_title":{"type":"string"},"act1_goal":{"type":"string"},"act1_foe":{"type":"string"},"act1_where":{"type":"string"},)"
+        R"("act1_steps":{"type":"string"},"act1_situation":{"type":"string"},)"
         R"("act2_title":{"type":"string"},"act2_goal":{"type":"string"},"act2_foe":{"type":"string"},"act2_where":{"type":"string"},)"
-        R"("act3_title":{"type":"string"},"act3_goal":{"type":"string"},"act3_foe":{"type":"string"},"act3_where":{"type":"string"}},)"
-        R"("required":["saga_title","thread","act1_title","act1_goal","act1_foe","act1_where"]})";
+        R"("act2_steps":{"type":"string"},"act2_situation":{"type":"string"},)"
+        R"("act3_title":{"type":"string"},"act3_goal":{"type":"string"},"act3_foe":{"type":"string"},"act3_where":{"type":"string"},)"
+        R"("act3_steps":{"type":"string"},"act3_situation":{"type":"string"}},)"
+        R"("required":["saga_title","thread","act1_title","act1_goal","act1_foe","act1_where","act1_steps","act1_situation"]})";
     std::string const ChoiceSchema = R"({"type":"object","properties":{"scene":{"type":"string"},"question":{"type":"string"},)"
         R"("option_a":{"type":"string"},"option_b":{"type":"string"},"faction_a":{"type":"string"},"faction_b":{"type":"string"},)"
         R"("follows":{"type":"string"}},)"
@@ -1910,7 +1937,9 @@ namespace
     {
         std::string acts;
         for (Act const& a : s.acts)
-            acts += a.title + "\t" + a.goal + "\t" + a.foe + "\t" + a.where + "\n";
+            acts += a.title + "\t" + a.goal + "\t" + a.foe + "\t" + a.where + "\t" + a.steps + "\t" + std::to_string(a.zone) + "\t" + a.start + "\n";
+        CharacterDatabase.Execute("REPLACE INTO `character_personal_journey_story` (`guid`, `villain`, `stakes`, `situation`, `cast`, `threads`) "
+            "VALUES ({}, '{}', '{}', '{}', '{}', '{}')", guid, Esc(s.villain), Esc(s.stakes), Esc(s.situation), Esc(s.cast), Esc(s.threads));
         CharacterDatabase.Execute("REPLACE INTO `character_personal_journey_saga` (`guid`, `saga_no`, `title`, `thread`, `past`, `decisions`, "
             "`acts`, `act_no`, `written`, `climax`, `question`, `option_a`, `option_b`, `faction_a`, `faction_b`, `act_len`, `mains`) VALUES "
             "({}, {}, '{}', '{}', '{}', '{}', '{}', {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', {}, {})", guid, s.no, Esc(s.title), Esc(s.thread),
@@ -1939,7 +1968,8 @@ namespace
                 for (std::string c; std::getline(cols, c, '\t');)
                     part.push_back(c);
                 if (part.size() >= 4)
-                    s.acts.push_back({ part[0], part[1], part[2], part[3] });
+                    s.acts.push_back({ part[0], part[1], part[2], part[3], part.size() >= 5 ? part[4] : "",
+                                       part.size() >= 6 ? uint32(std::atoi(part[5].c_str())) : 0u, part.size() >= 7 ? part[6] : "" });
             }
             s.actNo = std::max<uint32>(1, f[6].Get<uint32>());
             s.written = f[7].Get<uint32>();
@@ -1951,6 +1981,29 @@ namespace
             s.factionB = f[13].Get<std::string>();
             s.actLen = f[14].Get<uint32>();
             s.mains = f[15].Get<uint32>();
+        }
+        bool story = false;
+        if (QueryResult r = CharacterDatabase.Query("SELECT `villain`, `stakes`, `situation`, `cast`, `threads` FROM "
+                                                    "`character_personal_journey_story` WHERE `guid` = {}", guid))
+        {
+            Field* f = r->Fetch();
+            s.villain = f[0].Get<std::string>();
+            s.stakes = f[1].Get<std::string>();
+            s.situation = f[2].Get<std::string>();
+            s.cast = f[3].Get<std::string>();
+            s.threads = f[4].Get<std::string>();
+            story = !s.villain.empty();
+        }
+        if (!story && !s.title.empty() && s.question.empty())
+        {
+            // a saga from before the stories had a foe, stakes and stations: it starts over, what went before is kept
+            s.past += "\nThe saga \"" + s.title + "\" was set aside. (" + s.thread + ")";
+            s.title.clear();
+            s.thread.clear();
+            s.acts.clear();
+            s.actNo = 1;
+            s.written = s.actLen = s.mains = 0;
+            s.climaxTitle.clear();
         }
         g_sagas[guid] = s;
     }
@@ -2009,6 +2062,77 @@ namespace
         return out;
     }
 
+    // How far the hero's name has spread, from the sagas and acts behind them: a newcomer first, a legend late on.
+    uint32 FameOf(Saga const& s)
+    {
+        uint32 steps = (s.no > 1 ? (s.no - 1) * g_sc.acts : 0) + s.actNo;
+        return steps <= 2 ? 0 : steps <= 6 ? 1 : steps <= 14 ? 2 : 3;
+    }
+
+    std::string FameLine(Saga const& s)
+    {
+        switch (FameOf(s))
+        {
+            case 0: return "nobody yet - a newcomer no one has heard of. Only common folk (a farmer, a smith, a cook, a plain"
+                           " guard) would ask such a one for help, and only for small matters of their own place.";
+            case 1: return "known in a few villages. A sergeant, a merchant, a village elder may turn to the hero; matters may"
+                           " reach across a land.";
+            case 2: return "known across the land. Officers, scholars and nobles seek the hero out; plots, cults and old foes"
+                           " are fitting.";
+            default: return "a legend. Leaders and kings may call on the hero.";
+        }
+    }
+
+    // The lands the hero is strong enough for (World Journey's floors), nearest first, each with what the lore says of it.
+    std::vector<uint32> FitZones(Player* p, size_t most)
+    {
+        std::unordered_map<uint32, float> best;
+        for (Spot const& sp : g_givers)
+        {
+            if (!sp.zone)
+                continue;
+            MapEntry const* m = sMapStore.LookupEntry(sp.map);
+            if (!m || m->Instanceable() || !Suits(p, sp.map, sp.x, sp.y))
+                continue;
+            float d = sp.map == p->GetMapId() ? std::hypot(sp.x - p->GetPositionX(), sp.y - p->GetPositionY()) : 1e7f;
+            auto it = best.find(sp.zone);
+            if (it == best.end() || d < it->second)
+                best[sp.zone] = d;
+        }
+        std::vector<std::pair<float, uint32>> order;
+        for (auto const& [zone, d] : best)
+            order.push_back({ zone == p->GetZoneId() ? -1.0f : d, zone });
+        std::sort(order.begin(), order.end());
+        std::vector<uint32> out;
+        for (auto const& o : order)
+            if (out.size() < most && !AreaName(o.second).empty())
+                out.push_back(o.second);
+        return out;
+    }
+
+    std::string FitLands(Player* p)
+    {
+        std::string out;
+        for (uint32 zone : FitZones(p, 8))
+        {
+            std::string lore = CoaChatBridge::ZoneLore(zone);
+            out += "- " + AreaName(zone) + (lore.empty() ? "" : ": " + lore.substr(0, 260)) + "\n";
+        }
+        return out;
+    }
+
+    uint32 ZoneByName(Player* p, std::string const& where)
+    {
+        std::string w = Lower(where);
+        for (uint32 zone : FitZones(p, 40))
+        {
+            std::string n = Lower(AreaName(zone));
+            if (!n.empty() && (w.find(n) != std::string::npos || n.find(w) != std::string::npos))
+                return zone;
+        }
+        return 0;
+    }
+
     void PlanSaga(Player* p, Saga& s)
     {
         if (s.planning || s.deciding || !s.question.empty() || GameTime::GetGameTime().count() < s.retryAt)
@@ -2035,36 +2159,50 @@ namespace
             want = 3;
         std::ostringstream o;
         o << "You are the storyteller of an endless tale in World of Warcraft (Conquest of Azeroth). It follows one hero: "
-          << HeroLine(p) << ". Wherever you speak of the hero, write $N.\n" << SheetLine(p);
+          << HeroLine(p) << ". Wherever you speak of the hero, write $N.\n" << SheetLine(p)
+          << "How far the hero's name has spread: " << FameLine(s) << "\n";
         if (!s.past.empty())
             o << "What has gone before:\n" << Tail(s.past, 1500) << "\n";
         if (!s.decisions.empty())
             o << "Choices the hero made (they must matter):\n" << Tail(s.decisions, 600) << "\n";
+        if (!s.cast.empty())
+            o << "People the hero has met who may come back: " << Tail(s.cast, 400) << "\n";
+        if (!s.threads.empty())
+            o << "Threads left open by earlier sagas: " << Tail(s.threads, 400) << "\n";
         if (fresh)
-            o << "A new saga begins now, " << (!s.past.empty() ? "growing out of what went before (an old foe returns, a choice bears fruit, a"
-                                                    " friend calls for help)" : "the first of the hero's life")
-              << ". Give it a title and its thread: the great trouble behind it, in two or three sentences. Then plan its first "
-              << want << " acts.\n";
+            o << "A new saga begins now, " << (!s.past.empty() ? "growing out of what went before: take up an open thread, a person met, a"
+                                                    " choice that bears fruit" : "the first of the hero's life, small and close to home")
+              << ". Give it a title, its thread (the great trouble behind it, two or three sentences), its villain (who or what"
+                 " stands behind the trouble and why they do it), its stakes (what is lost if the hero fails), an ally (one person"
+                 " of the place who will stand by the hero, by name and calling) and a loose end (something the finale will leave"
+                 " open for a later saga). Then plan its first " << want << " acts.\n";
         else
         {
-            o << "The saga \"" << s.title << "\": " << s.thread << "\nIt has " << g_sc.acts << " acts; act " << s.actNo
-              << " is going on now";
+            o << "The saga \"" << s.title << "\": " << s.thread << " Its villain: " << s.villain << ". At stake: " << s.stakes
+              << "\nIt has " << g_sc.acts << " acts; act " << s.actNo << " is going on now";
             for (size_t i = 0; i < s.acts.size(); ++i)
                 o << (i ? "; then act " + std::to_string(s.actNo + i) : ": ") << " \"" << s.acts[i].title << "\" - " << s.acts[i].goal;
-            o << ".\nPlan the next " << want << " act(s), after those. Keep saga_title and thread as they are.\n";
+            o << ".\nPlan the next " << want << " act(s), after those. Keep saga_title, thread, villain, stakes, ally and loose_end"
+                 " as they are.\n";
         }
         uint32 first = fresh ? 1 : s.actNo + have;
         if (first + want - 1 >= g_sc.acts)
-            o << "Act " << g_sc.acts << " is the saga's finale: the great trouble is met and ended.\n";
-        o << NearbyWorld(p);
-        o << "Each act: a title, its goal (what must be done and why, one sentence), its foe (a kind of creature or a named enemy),"
-             " and where it plays: a land fit for the hero's strength, near where they are or where the story leads (an act may"
-             " lead to another land). Acts grow from one another. Use the lore of Azeroth; no game terms.\n"
-             "The hero's tasks can only send them against creatures that exist in the game: for an act here, take its foe from"
-             " the creatures above and its place from the places above; for another land, only real zones and creatures of"
-             " World of Warcraft. Invent no monsters, tombs or ruins.\n"
-             "Reply with one JSON object: saga_title, thread, and act1_title, act1_goal, act1_foe, act1_where up to act"
-          << want << "_... for the new acts only.";
+            o << "Act " << g_sc.acts << " is the saga's finale: the villain is faced and the great trouble ended.\n";
+        o << "Lands fit for the hero's strength (the saga may lead through any of them; the first is where the hero is):\n"
+          << FitLands(p) << NearbyWorld(p);
+        o << "The world is the World of Warcraft as its lore tells it: keep to it. The hero is a newcomer on that stage; what"
+             " the hero is (people, calling, roleplay sheet) shapes how folk meet them and why they are the one asked, never"
+             " the facts of the world. Let the saga's size fit how far the hero's name has spread.\n"
+             "Each act is a small story of its own that leads into the next: a title, its goal (what must be done and why,"
+             " one sentence), its foe (a kind of creature that really lives in its land), where it plays (one land from the"
+             " list, by its name), its steps (four or five stations of the act, each following from the one before - what is"
+             " learned or won makes the next needed - the last one the act's decisive moment; \" > \" between them), and its"
+             " situation (how things stand in that place when the act begins: who suffers, what is short, what threatens;"
+             " two sentences).\n"
+             "The hero's tasks can only send them against creatures that exist in the game. Invent no monsters, tombs or"
+             " ruins; use the lore of Azeroth, no game terms.\n"
+             "Reply with one JSON object: saga_title, thread, villain, stakes, ally, loose_end, and for each new act K from 1"
+             " to " << want << ": actK_title, actK_goal, actK_foe, actK_where, actK_steps, actK_situation.";
         s.planning = true;
         ObjectGuid::LowType guid = p->GetGUID().GetCounter();
         if (!CoaChatBridge::GenerateJson(o.str(), 1500, PlanSchema, [guid](bool ok, std::string const& text)
@@ -2224,7 +2362,11 @@ namespace
             {
                 std::string k = "act" + std::to_string(i) + "_";
                 Act a{ JsonField(text, (k + "title").c_str()), JsonField(text, (k + "goal").c_str()), JsonField(text, (k + "foe").c_str()),
-                       JsonField(text, (k + "where").c_str()) };
+                       JsonField(text, (k + "where").c_str()), JsonField(text, (k + "steps").c_str()), 0,
+                       JsonField(text, (k + "situation").c_str()) };
+                for (std::string* f : { &a.title, &a.goal, &a.foe, &a.where, &a.steps, &a.start })   // one line a field when kept
+                    std::replace_if(f->begin(), f->end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
+                a.zone = ZoneByName(p, a.where);
                 if (a.title.empty() || a.goal.empty())
                     break;
                 s.acts.push_back(a);
@@ -2241,6 +2383,16 @@ namespace
                 ++s.no;
                 s.title = title.empty() ? "The Long Road" : title;
                 s.thread = thread;
+                s.villain = JsonField(text, "villain");
+                s.stakes = JsonField(text, "stakes");
+                if (s.villain.empty())
+                    s.villain = "unknown yet";
+                std::string ally = JsonField(text, "ally"), loose = JsonField(text, "loose_end");
+                if (!ally.empty())
+                    s.cast = Tail(s.cast + (s.cast.empty() ? "" : "; ") + ally + " (saga \"" + s.title + "\")", 600);
+                if (!loose.empty())
+                    s.threads = Tail(s.threads + (s.threads.empty() ? "" : "; ") + loose + " (left open by \"" + s.title + "\")", 600);
+                s.situation = s.acts.empty() ? "" : s.acts.front().start;
                 Herald(p, "A new saga begins: " + s.title);
                 CoaChatBridge::Happened(p, "A new chapter of your life began: " + s.title + ". " + s.thread);
             }
@@ -2291,34 +2443,65 @@ namespace
         Act const& a = s.acts.front();
         std::ostringstream o;
         o << "The hero's saga: \"" << s.title << "\". " << s.thread << "\n";
+        if (!s.villain.empty())
+            o << "Behind it: " << s.villain << ". At stake: " << s.stakes << "\n";
+        o << "How far the hero's name has spread: " << FameLine(s) << " The giver speaks to the hero as such a one.\n";
         if (!s.past.empty())
             o << "Before: " << Tail(s.past, 500) << "\n";
         if (!s.decisions.empty())
             o << "The hero chose: " << Tail(s.decisions, 300) << "\n(The hero heard what led to those choices already: never"
                  " tell it again, go on from what came of them.)\n";
+        if (!s.cast.empty())
+            o << "People of the hero's tale (one may be the giver's friend, or be spoken of): " << Tail(s.cast, 300) << "\n";
         o << "Now act " << s.actNo << " of " << g_sc.acts << ": \"" << a.title << "\" - " << a.goal << " (foe: " << a.foe
           << "; where: " << a.where << ").\n";
+        // the act's stations: the main tasks walk them one by one, each growing from what the last one brought
+        std::vector<std::string> steps;
+        for (size_t at = 0; at < a.steps.size();)
+        {
+            size_t e = a.steps.find('>', at);
+            std::string st = a.steps.substr(at, e == std::string::npos ? std::string::npos : e - at);
+            st.erase(0, st.find_first_not_of(" "));
+            st.erase(st.find_last_not_of(" ") + 1);
+            if (!st.empty())
+                steps.push_back(st);
+            at = e == std::string::npos ? a.steps.size() : e + 1;
+        }
+        if (!steps.empty())
+        {
+            uint32 at = std::min<uint32>(s.mains, uint32(steps.size()) - 1);
+            o << "The act's stations: ";
+            for (size_t i = 0; i < steps.size(); ++i)
+                o << (i ? " > " : "") << steps[i] << (i < at ? " (done)" : i == at ? " (NOW)" : "");
+            o << "\n";
+        }
+        if (!s.situation.empty())
+            o << "How things stand now, after what the hero has done so far: " << Tail(s.situation, 600) << "\n";
         o << "The act's foe and place are the story's background. The task's own targets are only those in the list below:"
              " never ask the hero to fight or find the act's foe unless it is in that list; let the listed targets serve the"
-             " act's trouble, be stirred up or driven by it.\n";
+             " act's trouble, be stirred up or driven by it.\n"
+             "The task grows out of how things stand now: the giver says what the hero's last deed changed and why this is"
+             " needed next. Never thank the hero for one thing and then ask for an unrelated one.\n";
         if (role == 3)
-            o << "This task is the act's climax: the decisive blow against the act's trouble here, through the targets below,"
-                 " the end of this act. Make it feel like that.\n";
+            o << "This task is the act's climax, its last station: the decisive blow against the act's trouble here, through"
+                 " the targets below, the end of this act. Make it feel like that.\n";
         else if (role == 2)
-            o << "This task is a small local errand on the side, something this place needs right now. It may brush against"
-                 " the act's trouble, but it is a story of its own.\n";
+            o << "This task is an everyday need of this place, but one that comes of how things stand now (what the trouble has"
+                 " cost, broken or made short): not a station of the act, yet part of the same story.\n";
         else
-            o << "This task carries the act forward, step by step towards its goal; the targets chosen below are where the act"
-                 " goes now, so tie them to it.\n";
+            o << "This task is the act's station marked NOW: it carries the act a step towards its goal; the targets chosen below"
+                 " are where that station plays, so tie them to it.\n";
         return o.str();
     }
 
     // a task was handed out: count it in the act
-    void SagaWritten(Player* p, uint8 role, std::string const& title)
+    void SagaWritten(Player* p, uint8 role, std::string const& title, std::string const& aftermath)
     {
         if (!g_sc.on || !role)
             return;
         Saga& s = g_sagas[p->GetGUID().GetCounter()];
+        if (!aftermath.empty())
+            s.aftermath[title] = aftermath.substr(0, 300);
         if (!s.written && !s.acts.empty())
             Herald(p, "Act " + std::to_string(s.actNo) + ": " + s.acts.front().title);
         ++s.written;
@@ -2337,6 +2520,13 @@ namespace
         Saga& s = g_sagas[p->GetGUID().GetCounter()];
         if (s.acts.empty())
             return;
+        // what the deed changed is how things stand now: the next task grows from it
+        if (auto af = s.aftermath.find(title); af != s.aftermath.end())
+        {
+            s.situation = Tail(s.situation + (s.situation.empty() ? "" : " ") + af->second, 700);
+            s.aftermath.erase(af);
+            SaveSaga(p->GetGUID().GetCounter(), s);
+        }
         if (s.climaxTitle.empty() || title != s.climaxTitle)
         {
             // inside an act a choice comes now and then, where the deed gives rise to one; the model may decline
@@ -2350,6 +2540,7 @@ namespace
         }
         Act done = s.acts.front();
         s.acts.erase(s.acts.begin());
+        s.situation = s.acts.empty() ? "" : s.acts.front().start;   // the next act begins where things stand there
         s.past += "\nAct " + std::to_string(s.actNo) + ", \"" + done.title + "\": " + done.goal + " - " + objective + " (done)";
         CoaChatBridge::Happened(p, "An act of your saga ended: " + done.title + ".");
         CoaChatBridge::Record(p, 0, std::string(p->GetName()) + " ended the trouble of \"" + done.title + "\": " + done.goal, 6);
@@ -2880,7 +3071,7 @@ namespace
                         q.rewards.push_back(r);
             }
         if (!jp.pNoSaga)
-            SagaWritten(p, jp.pRole, q.title);
+            SagaWritten(p, jp.pRole, q.title, Clean(JsonField(text, "aftermath")));
         Offer(p, jp, q);
     }
 
@@ -3010,7 +3201,22 @@ namespace
         }
         // now and then, and almost surely after many tasks in one zone, a journey to another land instead
         jp.pTravel = false;
-        if ((g_cfg.travelChance || jp.zoneStreak >= g_cfg.travelAfter) && jp.pWant >= J_TYPES && jp.pRole != 3)
+        // the act plays in another land: its next station begins with the road there
+        if (SagaOn() && jp.pRole == 1 && jp.pWant >= J_TYPES && !jp.pSide)
+        {
+            Saga const& sg = g_sagas[p->GetGUID().GetCounter()];
+            if (!sg.acts.empty() && sg.acts.front().zone && sg.acts.front().zone != p->GetZoneId())
+            {
+                std::vector<Choice> road = TravelChoices(p, gt->Entry, sg.acts.front().zone);
+                if (!road.empty())
+                {
+                    type = J_TALK;
+                    kinds[J_TALK] = road;
+                    jp.pTravel = true;
+                }
+            }
+        }
+        if (!jp.pTravel && (g_cfg.travelChance || jp.zoneStreak >= g_cfg.travelAfter) && jp.pWant >= J_TYPES && jp.pRole != 3)
         {
             bool go = jp.zoneStreak >= g_cfg.travelAfter ? Rand(1, 100) <= 70 : Rand(1, 100) <= g_cfg.travelChance;
             if (go)
@@ -3439,9 +3645,7 @@ namespace
         std::string const took = jp.q.title, left = jp.alt.title;
         DropAlt(jp, p->GetGUID().GetCounter());
         PlayerAccess::Marks(p);
-        Whisper(p, "PJ\tWSGONE");
-        CoaChatBridge::Record(p, jp.pGiver, std::string(p->GetName()) + " chose to " + Lower(took) + " for " + jp.pGiverName +
-                              ", rather than " + Lower(left) + ".", 3);
+        Whisper(p, "PJ\tWSGONE");   // the deed itself is told when it is done, not when it is taken on
         if (g_sc.on)
         {
             Saga& saga = g_sagas[p->GetGUID().GetCounter()];
@@ -4161,6 +4365,7 @@ public:
             it = it->second == guid.GetCounter() ? g_shellOwner.erase(it) : std::next(it);
         CharacterDatabase.Execute("DELETE FROM `character_personal_journey` WHERE `guid` = {}", guid.GetCounter());
         CharacterDatabase.Execute("DELETE FROM `character_personal_journey_saga` WHERE `guid` = {}", guid.GetCounter());
+        CharacterDatabase.Execute("DELETE FROM `character_personal_journey_story` WHERE `guid` = {}", guid.GetCounter());
         CharacterDatabase.Execute("DELETE FROM `character_personal_journey_side` WHERE `guid` = {}", guid.GetCounter());
     }
 
@@ -4498,9 +4703,18 @@ public:
             return true;
         }
         handler->SendSysMessage("|cffe6c35c[Journey]|r Saga " + std::to_string(s.no) + ": |cffffd100" + s.title + "|r. " + s.thread);
+        if (!s.villain.empty())
+            handler->SendSysMessage("|cffe6c35c[Journey]|r Behind it: " + Named(p, s.villain, true) + " At stake: " + Named(p, s.stakes, true));
         if (!s.acts.empty())
+        {
+            Act const& a = s.acts.front();
             handler->SendSysMessage("|cffe6c35c[Journey]|r Act " + std::to_string(s.actNo) + " of " + std::to_string(g_sc.acts) + ": " +
-                                    s.acts.front().title + " - " + s.acts.front().goal);
+                                    a.title + " - " + Named(p, a.goal, true) + (a.where.empty() ? "" : " (" + a.where + ")"));
+            if (!a.steps.empty())
+                handler->SendSysMessage("|cffe6c35c[Journey]|r The road ahead: " + Named(p, a.steps, true));
+        }
+        if (!s.situation.empty())
+            handler->SendSysMessage("|cffe6c35c[Journey]|r How things stand: " + Named(p, s.situation.size() > 400 ? "..." + s.situation.substr(s.situation.size() - 400) : s.situation, true));
         if (!s.question.empty())
             handler->SendSysMessage("|cffe6c35c[Journey]|r A choice waits: " + AskOf(s.question) + " (.journey choose 1: " + s.optA +
                                     ", .journey choose 2: " + s.optB + ")");
