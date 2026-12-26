@@ -401,7 +401,21 @@
         }
         Saga const& saga = g_sagas[p->GetGUID().GetCounter()];
         if (!saga.acts.empty())
-            o << "The hero's saga now: \"" << saga.acts.front().title << "\" - " << saga.acts.front().goal << " (foe: " << saga.acts.front().foe << ").\n";
+        {
+            // the saga's foe only when it roams within reach: else the model picks it and the event is dropped
+            std::string sagaFoe = Lower(saga.acts.front().foe);
+            bool here = false;
+            for (Group const& g : s.groups)
+            {
+                std::istringstream words(Lower(g.key));
+                for (std::string w; words >> w && !here;)
+                    here = w.size() >= 4 && sagaFoe.find(w.size() >= 5 ? w.substr(0, w.size() - 1) : w) != std::string::npos;
+            }
+            o << "The hero's saga now: \"" << saga.acts.front().title << "\" - " << saga.acts.front().goal;
+            if (here)
+                o << " (foe: " << saga.acts.front().foe << ")";
+            o << ".\n";
+        }
         if (!foeHint.empty())
             o << "It is revenge: the hero has just made a choice (" << foeHint << "), and the foes strike back at the village.\n";
         o << "What can happen here (choose one that fits the place and the story; a surprise is good). Give it a reason of"

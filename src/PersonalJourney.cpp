@@ -2401,7 +2401,8 @@ namespace
              " to " << want << ": actK_title, actK_goal, actK_foe, actK_where, actK_steps, actK_situation.";
         s.planning = true;
         ObjectGuid::LowType guid = p->GetGUID().GetCounter();
-        if (!CoaChatBridge::GenerateJson(o.str(), 1500, PlanSchema, [guid](bool ok, std::string const& text)
+        // room for all acts at once: piecemeal plans lose the thread
+        if (!CoaChatBridge::GenerateJson(o.str(), 2500, PlanSchema, [guid](bool ok, std::string const& text)
             {
                 std::lock_guard<std::mutex> lock(g_sagaLock);
                 g_sagaDone.push_back({ guid, false, ok, text });
@@ -4486,6 +4487,15 @@ public:
         CoaChatBridge::TaskTaker() = TakeTask;
         CoaChatBridge::TaskOptioner() = TaskOptions;
         CoaChatBridge::RenownLiner() = RenownLine;
+        CoaChatBridge::RenownLister() = [](Player* p)
+        {
+            std::string out;
+            if (auto it = g_renown.find(p->GetGUID().GetCounter()); it != g_renown.end())
+                for (auto const& [zone, pts] : it->second)
+                    if (std::string n = AreaName(zone); !n.empty() && pts)
+                        out += n + "\t" + std::to_string(pts) + "\n";
+            return out;
+        };
         CoaChatBridge::TaskReadier() = [](Player* p)
         {
             auto it = p ? g_players.find(p->GetGUID().GetCounter()) : g_players.end();
