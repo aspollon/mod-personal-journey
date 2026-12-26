@@ -69,6 +69,23 @@ local function Way(n)
 end
 local a, b = Way(1), Way(2)
 
+-- read aloud through Companion Voice: the speaker's people and sex from the client (CoA64), else a storyteller
+local function Voice(text, name, guid)
+  local CV = CompanionVoice
+  if not (CV and CV.preview and CV.voiceFor and text and text:find("%a")) then return end
+  local sex, race = 2, nil
+  if guid and AFKUnitInfo then
+    local s, r = AFKUnitInfo(guid)
+    if s == 2 or s == 3 then sex = s end
+    race = r
+  end
+  local take, variant = CV.voiceFor(name or "The Storyteller", race and CV.raceVoice and CV.raceVoice(race) or nil, sex)
+  if not take then return end
+  if CV.stop then CV.stop() end
+  CV.preview(take, variant, text)
+end
+f:HookScript("OnHide", function() if CompanionVoice and CompanionVoice.stop then CompanionVoice.stop() end end)
+
 local function Show(q, optA, optB, title, command, from)
   head:SetText(title or "A Choice")
   f.command = command or ".journey choose"
@@ -101,6 +118,9 @@ local function Show(q, optA, optB, title, command, from)
   f:SetHeight(y + 14)
   f:Show()
   PlaySound("igQuestListOpen")
+  local said = (story ~= "" and (story .. " ") or "") .. ask .. " One: " .. (optA or "") .. ". Two: " .. (optB or "") .. "."
+  local npc = UnitExists("npc") and UnitName("npc")
+  if title and npc and title:find(npc, 1, true) then Voice(said, npc, UnitGUID("npc")) else Voice(said, nil, nil) end
 end
 
 local question, wayA, wayB, from = "", "", "", ""
@@ -116,6 +136,10 @@ end
 local function TellWays(fs, titles)
   if ways.npc and UnitGUID("npc") == ways.npc and ways.scene ~= "" and fs and Listed(titles) then
     fs:SetText(ways.scene)
+    if ways.told ~= ways.scene then
+      ways.told = ways.scene
+      Voice(ways.scene, UnitName("npc"), UnitGUID("npc"))
+    end
   end
 end
 -- the window may already be open: the realm sends the two ways right after it lists them

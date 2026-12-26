@@ -117,7 +117,13 @@ local function Speak(text)
   if not name then return end
   local look = looks[name]
   local sex = look and look.sex or UnitSex("npc")
-  local race = look and CV.raceVoice and CV.raceVoice(look.race) or nil
+  local raw = look and look.race
+  if AFKUnitInfo and UnitGUID("npc") then                 -- CoA64: the giver's people and sex as the client knows them
+    local s, r = AFKUnitInfo(UnitGUID("npc"))
+    if not look and (s == 2 or s == 3) then sex = s end
+    raw = raw or r
+  end
+  local race = raw and CV.raceVoice and CV.raceVoice(raw) or nil
   local take, variant = CV.voiceFor(name, race, sex)
   if not take then return end
   if speaking and CV.stop then CV.stop() end
