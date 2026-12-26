@@ -118,20 +118,22 @@ local function TellWays(fs, titles)
     fs:SetText(ways.scene)
   end
 end
-local gossip = CreateFrame("Frame")
-gossip:RegisterEvent("GOSSIP_SHOW")
-gossip:RegisterEvent("QUEST_GREETING")
-gossip:SetScript("OnEvent", function(_, event)
+-- the window may already be open: the realm sends the two ways right after it lists them
+local function TellOpenWindow(event)
   local titles = {}
-  if event == "GOSSIP_SHOW" then
+  if event == "GOSSIP_SHOW" or (not event and GossipFrame and GossipFrame:IsShown()) then
     local list = { GetGossipAvailableQuests() }
-    for i = 1, #list, 5 do titles[#titles + 1] = list[i] end
+    for i = 1, #list, 3 do titles[#titles + 1] = list[i] end   -- title, level, trivial per quest (3.3.5)
     TellWays(GossipGreetingText, titles)
-  else
+  elseif event == "QUEST_GREETING" or (not event and QuestFrameGreetingPanel and QuestFrameGreetingPanel:IsShown()) then
     for i = 1, GetNumAvailableQuests() do titles[#titles + 1] = GetAvailableTitle(i) end
     TellWays(GreetingText, titles)
   end
-end)
+end
+local gossip = CreateFrame("Frame")
+gossip:RegisterEvent("GOSSIP_SHOW")
+gossip:RegisterEvent("QUEST_GREETING")
+gossip:SetScript("OnEvent", function(_, event) TellOpenWindow(event) end)
 local giverScene, giverA, giverB = "", "", ""
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("CHAT_MSG_ADDON")
@@ -154,6 +156,7 @@ ev:SetScript("OnEvent", function(_, _, prefix, msg, _, sender)
   local npc, ta, tb = msg:match("^WSNPC\t([^\t]*)\t([^\t]*)\t(.*)$")
   if npc then
     ways.scene, ways.npc, ways.a, ways.b, ways.pending = ways.pending, npc, ta, tb, ""
+    TellOpenWindow(nil)
     return
   end
   if msg == "WSGONE" then
