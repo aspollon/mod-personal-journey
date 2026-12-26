@@ -3765,7 +3765,7 @@ namespace
         if (QueryResult r = WorldDatabase.Query(
                 "SELECT clt.`Entry`, clt.`Item` FROM `creature_loot_template` clt JOIN `item_template` it ON it.`entry` = clt.`Item` "
                 "WHERE clt.`Reference` = 0 AND clt.`QuestRequired` = 0 AND clt.`Chance` >= 25 AND it.`class` IN (7, 15) "
-                "AND it.`Quality` <= 1 AND it.`startquest` = 0"))
+                "AND it.`Quality` = 1 AND it.`startquest` = 0"))   // no grey junk: Junk to Gold sells it on loot
         {
             do
             {
