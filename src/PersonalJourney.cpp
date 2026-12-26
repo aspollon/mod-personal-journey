@@ -996,7 +996,7 @@ namespace
         R"("b_text","b_objective","b_progress","b_done"]})";
     std::string const QuestSchema = R"({"type":"object","properties":{"pick":{"type":"integer"},"greeting":{"type":"string"},)"
         R"("title":{"type":"string"},"text":{"type":"string"},"objective":{"type":"string"},"progress":{"type":"string"},)"
-        R"("done":{"type":"string"},"story":{"type":"string","enum":["on","end"]},"aftermath":{"type":"string"}},)"
+        R"("done":{"type":"string"},"story":{"type":"string","enum":["on","end"]},"aftermath":{"type":"string"},"honor":{"type":"string"}},)"
         R"("required":["pick","greeting","title","text","objective","progress","done"]})";
 
     // One field of a flat JSON object: a string (escapes undone) or a number as text; empty when it is not there.
@@ -1198,6 +1198,9 @@ namespace
         if (SagaOn() && jp.pRole)
             s << "aftermath: one sentence, a plain fact of how things stand once this task is done (what is won, learned or"
                  " changed in this place), for the saga to go on from.\n";
+        if (SagaOn() && jp.pRole == 3)
+            s << "honor: a title of honour the folk here will give the hero once this is done, two to five words that name the"
+                 " deed or the place (fitting how far the hero's name has spread; a newcomer earns a homely one), or empty.\n";
         return s.str();
     }
 
@@ -1885,6 +1888,7 @@ namespace
         std::string from;   // where the choice being written comes from, for its window
         std::string villain, stakes, situation, cast, threads;   // the story behind it (character_personal_journey_story)
         std::unordered_map<std::string, std::string> aftermath;  // a saga task's title -> what changes once it is done
+        std::unordered_map<std::string, std::string> honor;      // a climax's title -> the title of honour it earns
         std::vector<Act> acts;         // the current act first, then the planned ones
         uint32 actNo = 1;              // the current act within the saga
         uint32 written = 0;            // tasks written in the current act
@@ -2062,24 +2066,214 @@ namespace
         return out;
     }
 
-    // How far the hero's name has spread, from the sagas and acts behind them: a newcomer first, a legend late on.
-    uint32 FameOf(Saga const& s)
+    // ---- renown: how well each land knows the hero, and the titles given ----------------------------------------
+    // Each land keeps its own renown (Chris, 26 Dec 2026): deeds done there raise it, word carries a share to the lands
+    // nearby. Stranger, known, respected, hero - a hero of a land is greeted as one and sent on to the next. All the
+    // lands together are how far the hero's name has spread, and that decides how big a saga may be.
+    std::unordered_map<ObjectGuid::LowType, std::unordered_map<uint32, uint32>> g_renown;
+    struct Titles { std::vector<std::string> list; std::string active; };
+    std::unordered_map<ObjectGuid::LowType, Titles> g_titles;
+    std::unordered_map<ObjectGuid::LowType, std::set<ObjectGuid::LowType>> g_titleTold;   // viewer -> heroes told
+
+    uint32 TierOf(uint32 points) { return points < 60 ? 0 : points < 200 ? 1 : points < 450 ? 2 : 3; }
+    char const* TierName(uint32 t) { return t == 0 ? "a stranger" : t == 1 ? "known" : t == 2 ? "respected" : "a hero"; }
+
+    uint32 RenownIn(ObjectGuid::LowType guid, uint32 zone)
     {
-        uint32 steps = (s.no > 1 ? (s.no - 1) * g_sc.acts : 0) + s.actNo;
-        return steps <= 2 ? 0 : steps <= 6 ? 1 : steps <= 14 ? 2 : 3;
+        auto it = g_renown.find(guid);
+        if (it == g_renown.end())
+            return 0;
+        auto z = it->second.find(zone);
+        return z == it->second.end() ? 0 : z->second;
     }
 
-    std::string FameLine(Saga const& s)
+    uint32 RenownTotal(ObjectGuid::LowType guid)
     {
-        switch (FameOf(s))
+        uint32 sum = 0;
+        if (auto it = g_renown.find(guid); it != g_renown.end())
+            for (auto const& [zone, pts] : it->second)
+                sum += pts;
+        return sum;
+    }
+
+    std::string RenownLine(Player* p)
+    {
+        if (!p)
+            return "";
+        uint32 zone = p->GetZoneId(), t = TierOf(RenownIn(p->GetGUID().GetCounter(), zone));
+        std::string where = AreaName(zone);
+        if (where.empty())
+            return "";
+        static char const* how[4] = {
+            "In %s the hero is a stranger: nobody here knows their name or deeds yet.",
+            "In %s the hero is known: some folk here have heard of their help.",
+            "In %s the hero is respected: people here trust them with serious matters.",
+            "In %s the hero is hailed as a hero of the land: people greet them with honour and look to them." };
+        char buf[256];
+        std::snprintf(buf, sizeof(buf), how[t], where.c_str());
+        return buf;
+    }
+
+    void LoadRenown(ObjectGuid::LowType guid)
+    {
+        auto& r = g_renown[guid];
+        r.clear();
+        if (QueryResult q = CharacterDatabase.Query("SELECT `zone`, `points` FROM `character_personal_journey_renown` WHERE `guid` = {}", guid))
+            do { Field* f = q->Fetch(); r[f[0].Get<uint32>()] = f[1].Get<uint32>(); } while (q->NextRow());
+        Titles& t = g_titles[guid];
+        t = Titles();
+        if (QueryResult q = CharacterDatabase.Query("SELECT `title`, `active` FROM `character_personal_journey_titles` WHERE `guid` = {} "
+                                                    "ORDER BY `given`", guid))
+            do
+            {
+                Field* f = q->Fetch();
+                t.list.push_back(f[0].Get<std::string>());
+                if (f[1].Get<uint8>())
+                    t.active = t.list.back();
+            } while (q->NextRow());
+    }
+
+    void TellTitle(Player* p);
+
+    void GiveTitle(Player* p, std::string title, std::string const& by)
+    {
+        title = Clean(title);
+        if (title.size() < 3 || title.size() > 60 || Garbled(title))
+            return;
+        ObjectGuid::LowType guid = p->GetGUID().GetCounter();
+        Titles& t = g_titles[guid];
+        if (std::find(t.list.begin(), t.list.end(), title) != t.list.end())
+            return;
+        t.list.push_back(title);
+        bool first = t.active.empty();
+        if (first)
+            t.active = title;
+        CharacterDatabase.Execute("REPLACE INTO `character_personal_journey_titles` (`guid`, `title`, `active`, `given`) VALUES ({}, '{}', {}, {})",
+                                  guid, Esc(title), first ? 1 : 0, uint32(GameTime::GetGameTime().count()));
+        Herald(p, by + " names you " + title);
+        ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + by + " names you |cffffd100" + title +
+                                                    "|r. (|cffffd100.journey title|r to choose which you bear.)");
+        CoaChatBridge::Record(p, 0, std::string(p->GetName()) + " was named " + title + " by " + by + ".", 6);
+        if (first)
+            TellTitle(p);
+    }
+
+    // the middle of a land, from the people who live there: word travels to the lands nearest to it
+    std::pair<uint16, std::pair<float, float>> ZoneMiddle(uint32 zone)
+    {
+        static std::unordered_map<uint32, std::pair<uint16, std::pair<float, float>>> cache;
+        if (auto it = cache.find(zone); it != cache.end())
+            return it->second;
+        double x = 0, y = 0; uint32 n = 0; uint16 map = 0;
+        for (Spot const& sp : g_givers)
+            if (sp.zone == zone) { x += sp.x; y += sp.y; ++n; map = sp.map; }
+        auto v = std::make_pair(map, std::make_pair(n ? float(x / n) : 0.0f, n ? float(y / n) : 0.0f));
+        if (n)
+            cache[zone] = v;
+        return v;
+    }
+
+    void AddRenownTo(Player* p, uint32 zone, uint32 pts)
+    {
+        ObjectGuid::LowType guid = p->GetGUID().GetCounter();
+        uint32& have = g_renown[guid][zone];
+        uint32 before = TierOf(have);
+        have += pts;
+        CharacterDatabase.Execute("REPLACE INTO `character_personal_journey_renown` (`guid`, `zone`, `points`) VALUES ({}, {}, {})",
+                                  guid, zone, have);
+        uint32 after = TierOf(have);
+        if (after <= before)
+            return;
+        std::string where = AreaName(zone);
+        if (after == 3)
+        {
+            GiveTitle(p, "Hero of " + where, "The folk of " + where);
+            CoaChatBridge::Happened(p, "The folk of " + where + " hail you as a hero of their land.");
+        }
+        else if (zone == p->GetZoneId())
+            ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r In " + where + " you are now " + TierName(after) + ".");
+    }
+
+    // a deed done here: the land itself, and a quarter of it in the nearest lands, where word of it travels
+    void AddRenown(Player* p, uint32 pts)
+    {
+        uint32 zone = p->GetZoneId();
+        if (!zone || !pts)
+            return;
+        AddRenownTo(p, zone, pts);
+        auto mid = ZoneMiddle(zone);
+        if (!mid.first && mid.second.first == 0.0f)
+            return;
+        std::vector<std::pair<float, uint32>> closeBy;
+        std::set<uint32> seen{ zone };
+        for (Spot const& sp : g_givers)
+        {
+            if (!sp.zone || seen.count(sp.zone) || sp.map != mid.first)
+                continue;
+            seen.insert(sp.zone);
+            auto other = ZoneMiddle(sp.zone);
+            float d = std::hypot(other.second.first - mid.second.first, other.second.second - mid.second.second);
+            if (d < 3000.0f)
+                closeBy.push_back({ d, sp.zone });
+        }
+        std::sort(closeBy.begin(), closeBy.end());
+        for (size_t i = 0; i < closeBy.size() && i < 3; ++i)
+            AddRenownTo(p, closeBy[i].second, std::max<uint32>(1, pts / 4));
+    }
+
+    // the title a hero bears, told to everyone closeBy who sees them (the add-on puts it in the tooltip)
+    void TellTitle(Player* p)
+    {
+        for (auto& [viewer, told] : g_titleTold)
+            told.erase(p->GetGUID().GetCounter());
+    }
+
+    void TitleUpdate()
+    {
+        for (auto const& [guid, t] : g_titles)
+        {
+            Player* hero = ObjectAccessor::FindPlayerByLowGUID(guid);
+            if (!hero || !hero->IsInWorld())
+                continue;
+            char g[24];
+            std::snprintf(g, sizeof(g), "0x%016llX", static_cast<unsigned long long>(hero->GetGUID().GetRawValue()));
+            std::list<Player*> closeBy;
+            Acore::AnyPlayerInObjectRangeCheck check(hero, 100.0f);
+            Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(hero, closeBy, check);
+            Cell::VisitObjects(hero, searcher, 100.0f);
+            closeBy.push_back(hero);
+            for (Player* v : closeBy)
+            {
+                if (!v->GetSession() || v->GetSession()->IsBot())
+                    continue;
+                auto& told = g_titleTold[v->GetGUID().GetCounter()];
+                if (told.count(guid))
+                    continue;
+                told.insert(guid);
+                Whisper(v, "PJ\tPT\t" + std::string(g) + "\t" + t.active);
+            }
+        }
+    }
+
+    // How far the hero's name has spread: all the lands together.
+    uint32 FameOf(Player* p)
+    {
+        uint32 sum = RenownTotal(p->GetGUID().GetCounter());
+        return sum < 120 ? 0 : sum < 600 ? 1 : sum < 2000 ? 2 : 3;
+    }
+
+    std::string FameLine(Player* p)
+    {
+        std::string here = RenownLine(p);
+        switch (FameOf(p))
         {
             case 0: return "nobody yet - a newcomer no one has heard of. Only common folk (a farmer, a smith, a cook, a plain"
-                           " guard) would ask such a one for help, and only for small matters of their own place.";
-            case 1: return "known in a few villages. A sergeant, a merchant, a village elder may turn to the hero; matters may"
-                           " reach across a land.";
+                           " guard) would ask such a one for help, and only for small matters of their own place. " + here;
+            case 1: return "known in a few places. A sergeant, a merchant, a village elder may turn to the hero; matters may"
+                           " reach across a land. " + here;
             case 2: return "known across the land. Officers, scholars and nobles seek the hero out; plots, cults and old foes"
-                           " are fitting.";
-            default: return "a legend. Leaders and kings may call on the hero.";
+                           " are fitting. " + here;
+            default: return "a legend. Leaders and kings may call on the hero. " + here;
         }
     }
 
@@ -2160,7 +2354,7 @@ namespace
         std::ostringstream o;
         o << "You are the storyteller of an endless tale in World of Warcraft (Conquest of Azeroth). It follows one hero: "
           << HeroLine(p) << ". Wherever you speak of the hero, write $N.\n" << SheetLine(p)
-          << "How far the hero's name has spread: " << FameLine(s) << "\n";
+          << "How far the hero's name has spread: " << FameLine(p) << "\n";
         if (!s.past.empty())
             o << "What has gone before:\n" << Tail(s.past, 1500) << "\n";
         if (!s.decisions.empty())
@@ -2445,7 +2639,7 @@ namespace
         o << "The hero's saga: \"" << s.title << "\". " << s.thread << "\n";
         if (!s.villain.empty())
             o << "Behind it: " << s.villain << ". At stake: " << s.stakes << "\n";
-        o << "How far the hero's name has spread: " << FameLine(s) << " The giver speaks to the hero as such a one.\n";
+        o << "How far the hero's name has spread: " << FameLine(p) << " The giver speaks to the hero as such a one.\n";
         if (!s.past.empty())
             o << "Before: " << Tail(s.past, 500) << "\n";
         if (!s.decisions.empty())
@@ -2495,13 +2689,15 @@ namespace
     }
 
     // a task was handed out: count it in the act
-    void SagaWritten(Player* p, uint8 role, std::string const& title, std::string const& aftermath)
+    void SagaWritten(Player* p, uint8 role, std::string const& title, std::string const& aftermath, std::string const& honor)
     {
         if (!g_sc.on || !role)
             return;
         Saga& s = g_sagas[p->GetGUID().GetCounter()];
         if (!aftermath.empty())
             s.aftermath[title] = aftermath.substr(0, 300);
+        if (role == 3 && !honor.empty())
+            s.honor[title] = honor.substr(0, 60);
         if (!s.written && !s.acts.empty())
             Herald(p, "Act " + std::to_string(s.actNo) + ": " + s.acts.front().title);
         ++s.written;
@@ -2537,6 +2733,11 @@ namespace
                 AskChoice(p, s, s.acts.front(), title + ": " + objective, true, teller);
             }
             return;
+        }
+        if (auto h = s.honor.find(title); h != s.honor.end())
+        {
+            GiveTitle(p, h->second, teller.empty() ? std::string("The folk here") : teller);
+            s.honor.erase(h);
         }
         Act done = s.acts.front();
         s.acts.erase(s.acts.begin());
@@ -2633,6 +2834,7 @@ namespace
         JPlayer& jp = g_players[guid];
         jp = JPlayer();
         LoadSaga(guid);
+        LoadRenown(guid);
         QueryResult r = CharacterDatabase.Query("SELECT `enabled`, `state`, `type`, `shell`, `giver`, `ender`, `target`, `count`, "
                                                 "`zone`, `title`, `text`, `objective`, `progress`, `done`, `story`, `rewards`, `finished`, `tx`, `ty`, `tz`, `target2`, `count2`, `target3`, `count3`, `arc_giver`, `arc_step`, `arc_len`, `recent` "
                                                 "FROM `character_personal_journey` WHERE `guid` = {}", guid);
@@ -3071,7 +3273,7 @@ namespace
                         q.rewards.push_back(r);
             }
         if (!jp.pNoSaga)
-            SagaWritten(p, jp.pRole, q.title, Clean(JsonField(text, "aftermath")));
+            SagaWritten(p, jp.pRole, q.title, Clean(JsonField(text, "aftermath")), Clean(JsonField(text, "honor")));
         Offer(p, jp, q);
     }
 
@@ -3755,6 +3957,9 @@ namespace
     {
         SagaUpdate();
         EventUpdate();
+        static uint32 titleTick = 0;
+        if (++titleTick % 5 == 0)
+            TitleUpdate();
         std::vector<Done> done;
         {
             std::lock_guard<std::mutex> lock(g_doneLock);
@@ -4243,6 +4448,7 @@ public:
         LoadWorldData();
         CoaChatBridge::TaskTaker() = TakeTask;
         CoaChatBridge::TaskOptioner() = TaskOptions;
+        CoaChatBridge::RenownLiner() = RenownLine;
         CoaChatBridge::TaskReadier() = [](Player* p)
         {
             auto it = p ? g_players.find(p->GetGUID().GetCounter()) : g_players.end();
@@ -4333,6 +4539,10 @@ public:
 
     void OnPlayerLogout(Player* player) override
     {
+        g_titleTold.erase(player->GetGUID().GetCounter());
+        for (auto& [viewer, told] : g_titleTold)
+            told.erase(player->GetGUID().GetCounter());
+        g_titles.erase(player->GetGUID().GetCounter());
         auto it = g_players.find(player->GetGUID().GetCounter());
         if (it == g_players.end())
             return;
@@ -4472,6 +4682,7 @@ public:
                 else
                     CoaChatBridge::Record(player, q.giver, deed, 3);
                 PersonalLetters_TaskDone(player, q.giver, q.giverKey, whom, q.title, q.objective);
+                AddRenown(player, 8);
                 ReleaseSide(it->second, it->first, q.shell);
                 SaveSides(it->first, it->second);
                 return;
@@ -4496,6 +4707,8 @@ public:
             if (teller.empty())
                 if (CreatureTemplate const* et = sObjectMgr->GetCreatureTemplate(jp.q.ender))
                     teller = et->Name;
+            Saga const& sg = g_sagas[player->GetGUID().GetCounter()];
+            AddRenown(player, !sg.climaxTitle.empty() && sg.climaxTitle == jp.q.title ? 60 : 15);
             SagaDoneTask(player, jp.q.title, jp.q.objective, teller);
         }
         jp.zoneStreak = player->GetZoneId() == jp.lastZone ? jp.zoneStreak + 1 : 1;
@@ -4567,6 +4780,8 @@ public:
             { "decline", HandleDecline, SEC_PLAYER, Console::No },
             { "choose", HandleChoose, SEC_PLAYER, Console::No },
             { "way", HandleWay, SEC_PLAYER, Console::No },
+            { "title", HandleTitle, SEC_PLAYER, Console::No },
+            { "renown", HandleRenown, SEC_PLAYER, Console::No },
             { "saga",   HandleSaga,   SEC_PLAYER, Console::No },
             { "replan", HandleReplan, SEC_PLAYER, Console::No },
         };
@@ -4678,6 +4893,55 @@ public:
     }
 
     // .journey way 1|2: which of the quest giver's two ways the hero takes
+    // .journey title [n]: the titles the hero was given, and which one they bear (0: none)
+    static bool HandleTitle(ChatHandler* handler, Optional<uint32> which)
+    {
+        Player* p = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (!p || !g_cfg.enabled)
+            return true;
+        Titles& t = g_titles[p->GetGUID().GetCounter()];
+        if (t.list.empty())
+        {
+            handler->SendSysMessage("|cffe6c35c[Journey]|r Nobody has given you a title yet.");
+            return true;
+        }
+        if (which)
+        {
+            if (*which > t.list.size())
+                return true;
+            t.active = *which ? t.list[*which - 1] : std::string();
+            CharacterDatabase.Execute("UPDATE `character_personal_journey_titles` SET `active` = (`title` = '{}') WHERE `guid` = {}",
+                                      Esc(t.active), p->GetGUID().GetCounter());
+            TellTitle(p);
+            handler->SendSysMessage("|cffe6c35c[Journey]|r " + (t.active.empty() ? std::string("You bear no title now.") : "You now bear the title |cffffd100" + t.active + "|r."));
+            return true;
+        }
+        for (size_t i = 0; i < t.list.size(); ++i)
+            handler->SendSysMessage("|cffe6c35c[Journey]|r " + std::to_string(i + 1) + ". " + t.list[i] + (t.list[i] == t.active ? " |cffffd100(borne)|r" : ""));
+        handler->SendSysMessage("|cffe6c35c[Journey]|r |cffffd100.journey title <number>|r to bear one, 0 for none.");
+        return true;
+    }
+
+    // .journey renown: how well the lands know the hero
+    static bool HandleRenown(ChatHandler* handler)
+    {
+        Player* p = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (!p || !g_cfg.enabled)
+            return true;
+        auto it = g_renown.find(p->GetGUID().GetCounter());
+        if (it == g_renown.end() || it->second.empty())
+        {
+            handler->SendSysMessage("|cffe6c35c[Journey]|r No land knows your name yet.");
+            return true;
+        }
+        std::vector<std::pair<uint32, uint32>> list(it->second.begin(), it->second.end());
+        std::sort(list.begin(), list.end(), [](auto const& a, auto const& b) { return a.second > b.second; });
+        for (auto const& [zone, pts] : list)
+            if (!AreaName(zone).empty())
+                handler->SendSysMessage("|cffe6c35c[Journey]|r " + AreaName(zone) + ": " + TierName(TierOf(pts)) + " (" + std::to_string(pts) + ")");
+        return true;
+    }
+
     static bool HandleWay(ChatHandler* handler, uint32 which)
     {
         Player* p = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;

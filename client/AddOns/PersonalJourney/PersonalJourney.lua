@@ -144,6 +144,15 @@ voice:SetScript("OnEvent", function(_, event)
   else Speak(GetRewardText()) end
 end)
 
+-- titles of honour the journey gave (\".journey title\"): shown under a hero's name in their tooltip
+local heroTitles = {}
+GameTooltip:HookScript("OnTooltipSetUnit", function(tip)
+  local _, unit = tip:GetUnit()
+  if not unit or not UnitIsPlayer(unit) then return end
+  local t = heroTitles[UnitGUID(unit)]
+  if t then tip:AddLine("<" .. t .. ">", 1, 0.82, 0) tip:Show() end
+end)
+
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("CHAT_MSG_ADDON")
@@ -157,6 +166,8 @@ ev:SetScript("OnEvent", function(_, event, prefix, msg, channel, sender)
       if t > 3 then self:SetScript("OnUpdate", nil); if on == nil then Command("sync") end end
     end)
   elseif prefix == PREFIX and sender == UnitName("player") then
+    local pg, pt = msg:match("^PT\t([^\t]+)\t(.*)$")
+    if pg then heroTitles[pg] = pt ~= "" and pt or nil; return end
     local title = msg:match("^TITLE\t(.+)$")
     if title then titles[title] = true; return end
     local name, race, sex = msg:match("^VOICE\t([^\t]+)\t(%a*)\t(%d)$")

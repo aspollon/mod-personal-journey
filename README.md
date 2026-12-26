@@ -60,6 +60,12 @@ from what the last one brought. How far your name has spread decides who asks yo
 folk first, kings much later. `.journey saga` shows it all. Scouting only sends you where your map is still dark,
 word is never carried a few steps, and the world hears of a deed only once it is done.
 
+**Renown and titles.** Every land keeps its own renown: deeds done there raise it, and word carries a share to the
+lands nearby. Stranger, known, respected, hero - the people treat you accordingly, and a hero of a land is named so.
+All lands together are how far your name has spread, which decides how big a saga may be. An act's climax may earn a
+title of honour the folk invent; `.journey title` lists them and picks the one you bear (shown in your tooltip),
+`.journey renown` shows the lands.
+
 **Trades.** Now and then an everyday errand asks you to make something with a trade you learned - bread for the
 village, bandages for the guards (`PersonalJourney.Craft.Chance`, 15%). The server reads your trades and recipes
 itself, and someone in a talk may ask for it too.

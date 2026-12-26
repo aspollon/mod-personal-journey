@@ -406,6 +406,20 @@ namespace CoaChatBridge
         return fn && p ? fn(p) : std::string();
     }
 
+    // How well the land the player stands in knows them (mod-personal-journey keeps renown per land); "" if unknown.
+    using RenownLineFn = std::function<std::string(Player* p)>;
+    inline RenownLineFn& RenownLiner()
+    {
+        static RenownLineFn fn;
+        return fn;
+    }
+
+    inline std::string RenownLine(Player* p)
+    {
+        RenownLineFn& fn = RenownLiner();
+        return fn && p ? fn(p) : std::string();
+    }
+
     // The lore of a zone by its id (mod-ollama-chat-coa keeps it for the bots): two or three sentences, "" if none.
     using ZoneLoreFn = std::function<std::string(uint32_t zoneId)>;
     inline ZoneLoreFn& ZoneLorer()
