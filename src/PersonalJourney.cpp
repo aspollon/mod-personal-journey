@@ -2566,8 +2566,8 @@ namespace
                 for (std::string* f : { &a.title, &a.goal, &a.foe, &a.where, &a.steps, &a.start })   // one line a field when kept
                     std::replace_if(f->begin(), f->end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
                 a.zone = ZoneByName(p, a.where);
-                if (a.title.empty() || a.goal.empty())
-                    break;
+                if (a.title.empty() || a.goal.empty() || s.actNo + s.acts.size() > g_sc.acts)
+                    break;   // the model may write more acts than were asked for
                 s.acts.push_back(a);
                 ++got;
             }
