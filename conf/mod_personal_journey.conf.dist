@@ -267,6 +267,14 @@ PersonalJourney.SideTasks.Max = 2
 PersonalJourney.Craft.Chance = 15
 
 #
+#    PersonalJourney.TextLog
+#        Description: Every text the model writes (quests, two ways, saga plans, choices, what came of a deed,
+#                     titles, letters) is also written to PersonalJourney_texts.log in the server's logs folder, to read
+#                     the story over later. 0: off.
+#        Default:     1
+PersonalJourney.TextLog = 1
+
+#
 #    PersonalJourney.Journal.Enable
 #    PersonalJourney.Journal.Item
 #    PersonalJourney.Journal.NovelItem

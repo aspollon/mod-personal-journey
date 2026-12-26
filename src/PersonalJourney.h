@@ -22,4 +22,7 @@ std::string PersonalJourney_SagaNow(Player* p);
 void PersonalLetters_TaskDone(Player* p, uint32_t giverEntry, std::string const& giverKey, std::string const& giverName,
                               std::string const& title, std::string const& objective);
 
+// What the model wrote, kept for reading over later (PersonalJourney.TextLog): one entry per text, in the logs folder.
+void PersonalJourney_TextLog(Player* p, std::string const& kind, std::string const& text);
+
 #endif

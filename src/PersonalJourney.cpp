@@ -94,6 +94,7 @@ namespace
         uint32 offerSeconds = 900;
         uint32 maxSides = 2;            // favours asked in talks, beside the saga's task
         uint32 craftChance = 15;        // percent of errands that ask the hero to make something of their own trade
+        bool textLog = true;            // every text the model writes goes to PersonalJourney_texts.log as well
         uint32 moneyPerLevel = 40;
         uint32 maxTokens = 2000;
         uint32 travelChance = 10;       // percent: a task sends the hero to someone in another land
@@ -2151,6 +2152,7 @@ namespace
         CharacterDatabase.Execute("REPLACE INTO `character_personal_journey_titles` (`guid`, `title`, `active`, `given`) VALUES ({}, '{}', {}, {})",
                                   guid, Esc(title), first ? 1 : 0, uint32(GameTime::GetGameTime().count()));
         Herald(p, by + " names you " + title);
+        PersonalJourney_TextLog(p, "title", by + " names the hero " + title);
         ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + by + " names you |cffffd100" + title +
                                                     "|r. (|cffffd100.journey title|r to choose which you bear.)");
         CoaChatBridge::Record(p, 0, std::string(p->GetName()) + " was named " + title + " by " + by + ".", 6);
@@ -2545,7 +2547,10 @@ namespace
                     PlanSaga(p, s);
                 }
                 else
+                {
+                    PersonalJourney_TextLog(p, "choice", s.question + "\n1: " + s.optA + "\n2: " + s.optB);
                     Present(p, s);
+                }
                 SaveSaga(d.guid, s);
                 continue;
             }
@@ -2591,6 +2596,13 @@ namespace
                 CoaChatBridge::Happened(p, "A new chapter of your life began: " + s.title + ". " + s.thread);
             }
             LOG_INFO("module", "Personal Journey: {} new act(s) for {}'s saga \"{}\".", got, p->GetName(), s.title);
+            {
+                std::string plan = s.title + ": " + s.thread + "\nVillain: " + s.villain + "\nStakes: " + s.stakes + "\nSituation: " + s.situation;
+                for (size_t i = s.acts.size() - got; i < s.acts.size(); ++i)
+                    plan += "\nAct: " + s.acts[i].title + " - " + s.acts[i].goal + " (foe " + s.acts[i].foe + ", in " + s.acts[i].where +
+                            ")\n  Steps: " + s.acts[i].steps + "\n  Starts: " + s.acts[i].start;
+                PersonalJourney_TextLog(p, "saga plan", plan);
+            }
             SaveSaga(d.guid, s);
         }
         time_t now = GameTime::GetGameTime().count();
@@ -2720,6 +2732,7 @@ namespace
         if (auto af = s.aftermath.find(title); af != s.aftermath.end())
         {
             s.situation = Tail(s.situation + (s.situation.empty() ? "" : " ") + af->second, 700);
+            PersonalJourney_TextLog(p, "what came of \"" + title + "\"", af->second);
             s.aftermath.erase(af);
             SaveSaga(p->GetGUID().GetCounter(), s);
         }
@@ -2930,6 +2943,9 @@ namespace
         jp.lastGiver = q.giver;
         Apply(p, jp.q);
         LOG_INFO("module", "Personal Journey: {} offers {} \"{}\".", jp.pGiverName, p->GetName(), q.title);
+        PersonalJourney_TextLog(p, "quest from " + jp.pGiverName + (jp.pRole == 3 ? " (act climax)" : jp.pRole == 1 ? " (saga step)" :
+                                   jp.pRole == 2 ? " (local errand)" : jp.pSide ? " (favour)" : ""),
+                                q.title + "\n" + q.text + "\nObjective: " + q.objective + "\nDone: " + q.done);
         if (jp.pQuiet)
             return;
         ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + jp.pGiverName + " has something to ask of you.");
@@ -3834,6 +3850,7 @@ namespace
         Whisper(p, "PJ\tWSNPC\t" + std::string(guid) + "\t" + jp.q.title + "\t" + jp.alt.title);
         LOG_INFO("module", "Personal Journey: {} offers {} two ways: \"{}\" or \"{}\".", jp.pGiverName, p->GetName(), jp.q.title,
                  jp.alt.title);
+        PersonalJourney_TextLog(p, "two ways from " + jp.pGiverName, jp.wayScene);
     }
 
     // One of the giver's two ways was taken: that one is the task, the other goes away, and the pick is remembered.
@@ -4333,6 +4350,7 @@ namespace
         g_cfg.offerSeconds = sConfigMgr->GetOption<uint32>("PersonalJourney.OfferLifetime", 900);
         g_cfg.maxSides = std::min<uint32>(5, sConfigMgr->GetOption<uint32>("PersonalJourney.SideTasks.Max", 2));
         g_cfg.craftChance = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.Craft.Chance", 15));
+        g_cfg.textLog = sConfigMgr->GetOption<bool>("PersonalJourney.TextLog", true);
         g_cfg.moneyPerLevel = sConfigMgr->GetOption<uint32>("PersonalJourney.CopperPerLevel", 40);
         g_cfg.maxTokens = sConfigMgr->GetOption<uint32>("PersonalJourney.Writer.MaxTokens", 2000);
         g_cfg.plainWording = sConfigMgr->GetOption<bool>("PersonalJourney.PlainWording", false);
@@ -4434,6 +4452,25 @@ namespace
         auto it = g_players.find(p->GetGUID().GetCounter());
         return it != g_players.end() && it->second.enabled;
     }
+}
+
+void PersonalJourney_TextLog(Player* p, std::string const& kind, std::string const& text)
+{
+    if (!g_cfg.textLog || text.empty())
+        return;
+    static std::mutex lock;
+    std::lock_guard<std::mutex> guard(lock);
+    std::string dir = sConfigMgr->GetOption<std::string>("LogsDir", "");
+    if (!dir.empty() && dir.back() != '/' && dir.back() != '\\')
+        dir += '/';
+    std::ofstream out(dir + "PersonalJourney_texts.log", std::ios::app);
+    if (!out)
+        return;
+    time_t now = time(nullptr);
+    char when[32];
+    std::strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", std::localtime(&now));
+    out << "=== " << when << "  " << (p ? p->GetName() : std::string("?")) << " (level " << (p ? p->GetLevel() : 0) << ", "
+        << (p ? AreaName(p->GetZoneId()) : std::string()) << ") - " << kind << "\n" << text << "\n\n";
 }
 
 class PersonalJourneyWorld : public WorldScript

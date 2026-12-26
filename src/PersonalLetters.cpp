@@ -360,6 +360,7 @@ namespace
             }
         }
         LOG_INFO("module", "Personal Journey: {} writes to {} ({}).", w.name, p ? p->GetName() : std::to_string(w.guid), subject);
+        PersonalJourney_TextLog(p, "letter from " + w.name, subject + "\n" + body);
     }
 
     // a letter of the hero's own to one of their writers, answered after a while
