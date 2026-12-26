@@ -577,12 +577,25 @@
                         !m->isInLineOfSight(e.cx, e.cy, e.cz + 2.0f, x, y, h + 2.0f, PHASEMASK_NORMAL, LINEOFSIGHT_ALL_CHECKS,
                                             VMAP::ModelIgnoreFlags::Nothing))
                         continue;
+                    // on a hill above a tunnel the spot is in sight but they could never walk down
+                    PathGenerator path(hero);
+                    path.CalculatePath(x, y, h, e.cx, e.cy, e.cz, false);
+                    if (!(path.GetPathType() & PATHFIND_NORMAL) || (path.GetPathType() & (PATHFIND_INCOMPLETE | PATHFIND_NOPATH)))
+                        continue;
                     e.sx = x; e.sy = y; e.sz = h;
                     found = true;
                     break;
                 }
                 if (found)
                     break;
+            }
+            if (!found && kind == E_RAID)   // a raid must reach the village: close by, on the village's own ground
+            {
+                float a = base;
+                e.sx = e.cx + std::cos(a) * 20.0f;
+                e.sy = e.cy + std::sin(a) * 20.0f;
+                e.sz = e.cz;
+                found = true;
             }
             if (!found)   // nowhere in sight: where the band itself lives
             {
@@ -860,7 +873,15 @@
                 uint32 alive = 0;
                 for (ObjectGuid g : e.mobs)
                     if (Creature* c = m->GetCreature(g))
+                    {
                         alive += c->IsAlive();
+                        // one stuck far off (a wall, a ledge) would hold back every later wave
+                        if (c->IsAlive() && !c->IsInCombat() && c->GetGUID() != e.leaderGuid && !c->IsWithinDist2d(e.cx, e.cy, 90.0f))
+                        {
+                            c->NearTeleportTo(e.sx, e.sy, e.sz, c->GetOrientation());
+                            c->GetMotionMaster()->MovePoint(0, e.cx, e.cy, e.cz);
+                        }
+                    }
                 if (alive < 2 && e.waves)
                 {
                     --e.waves;
