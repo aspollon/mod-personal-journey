@@ -544,7 +544,7 @@ class PersonalLettersServer : public ServerScript
 public:
     PersonalLettersServer() : ServerScript("PersonalLettersServer", { SERVERHOOK_CAN_PACKET_RECEIVE }) { }
 
-    bool CanPacketReceive(WorldSession* session, WorldPacket& packet) override
+    bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override   // the const one: ScriptMgr calls only that
     {
         if (packet.GetOpcode() != CMSG_SEND_MAIL || !g_lc.enabled || !session)
             return true;
