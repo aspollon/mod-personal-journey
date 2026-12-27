@@ -2479,6 +2479,8 @@ namespace
             s.deciding = false;
     }
 
+    std::string RepPreview(Player* p, std::string const& favour, std::string const& spurned);
+
     void Present(Player* p, Saga& s)
     {
         if (s.question.empty())
@@ -2505,6 +2507,7 @@ namespace
         pieces("DECIDEQ", ask);
         pieces("DECIDEA", a);
         pieces("DECIDEB", b);
+        Whisper(p, "PJ\tDECIDEREP\t" + RepPreview(p, s.factionA, s.factionB) + "\t" + RepPreview(p, s.factionB, s.factionA));
         Whisper(p, "PJ\tDECIDE\t" + a.substr(0, 80) + "\t" + b.substr(0, 80));
         ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + (from.empty() ? std::string("A choice") : from) + ": " +
                                                     AskOf(ask) + " |cffffd100.journey choose 1|r: "
@@ -2521,6 +2524,34 @@ namespace
                 if (f->reputationListID >= 0 && f->name[0] && Lower(f->name[0]) == want)
                     return f->ID;
         return 0;
+    }
+
+    // what a choice does to the hero's standing, before they make it: per faction "name~delta~rank now~rank after~in rank
+    // after~rank size", joined by ';' (never '|': the client reads it as an escape)
+    std::string RepPreview(Player* p, std::string const& favour, std::string const& spurned)
+    {
+        std::string out;
+        auto one = [&](std::string const& name, int32 delta)
+        {
+            uint32 id = FactionNamed(name);
+            FactionEntry const* fe = id ? sFactionStore.LookupEntry(id) : nullptr;
+            if (!fe || !delta)
+                return;
+            int32 const now = p->GetReputationMgr().GetReputation(fe);
+            int32 const after = std::clamp(now + delta, ReputationMgr::Reputation_Bottom, ReputationMgr::Reputation_Cap);
+            ReputationRank const r0 = ReputationMgr::ReputationToRank(now), r1 = ReputationMgr::ReputationToRank(after);
+            int32 base = ReputationMgr::Reputation_Bottom;
+            for (uint8 i = 0; i < r1; ++i)
+                base += ReputationMgr::PointsInRank[i];
+            out += (out.empty() ? "" : ";") + std::string(fe->name[0]) + "~" + std::to_string(delta) + "~" + std::to_string(int(r0)) + "~" +
+                   std::to_string(int(r1)) + "~" + std::to_string(after - base) + "~" + std::to_string(ReputationMgr::PointsInRank[r1]);
+        };
+        if (!g_sc.decisionRep)
+            return out;
+        one(favour, g_sc.decisionRep);
+        if (!Lower(spurned).empty() && Lower(spurned) != Lower(favour))
+            one(spurned, -g_sc.decisionRep / 2);
+        return out;
     }
 
     void SagaUpdate()

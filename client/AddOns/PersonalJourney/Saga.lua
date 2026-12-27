@@ -59,6 +59,9 @@ local function Way(n)
   b.label:SetPoint("TOPLEFT", 36, -10)
   b.label:SetJustifyH("LEFT")
   b.label:SetJustifyV("TOP")
+  b.rep = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")   -- what this way does to your standing
+  b.rep:SetJustifyH("LEFT")
+  b.rep:SetJustifyV("TOP")
   b:SetScript("OnClick", function()
     SendChatMessage(f.command .. " " .. n, "SAY")
     f:Hide()
@@ -68,6 +71,26 @@ local function Way(n)
   return b
 end
 local a, b = Way(1), Way(2)
+
+-- the realm's reputation preview of one way ("name~delta~rank now~rank after~in rank~rank size;..."): each faction on
+-- a line, gain green and loss red, the standing it leaves you at, and a warning when it moves you up or down a rank
+local function RepLines(spec)
+  local out = {}
+  for entry in (spec or ""):gmatch("[^;]+") do
+    local name, delta, r0, r1, inRank, size = strsplit("~", entry)
+    delta, r0, r1 = tonumber(delta) or 0, tonumber(r0) or 0, tonumber(r1) or 0
+    local label = _G["FACTION_STANDING_LABEL" .. (r1 + 1)] or ""
+    local line = (delta > 0 and "|cff40ff40+" or "|cffff5050") .. delta .. " " .. name .. "|r  |cffaaaaaa" .. label ..
+                 " " .. (inRank or "?") .. "/" .. (size or "?") .. "|r"
+    if r1 ~= r0 then
+      local was = _G["FACTION_STANDING_LABEL" .. (r0 + 1)] or ""
+      line = line .. (r1 > r0 and "  |cff40ff40(" or "  |cffff5050(") .. was .. " -> " .. label .. "!)|r"
+    end
+    out[#out + 1] = line
+  end
+  return table.concat(out, "\n")
+end
+local repA, repB = "", ""
 
 -- read aloud through Companion Voice: the speaker's people and sex from the client (CoA64), else a storyteller
 local function Voice(text, name, guid)
@@ -108,9 +131,18 @@ local function Show(q, optA, optB, title, command, from)
   end
   text:ClearAllPoints(); text:SetPoint("TOP", f, "TOP", 0, -y)
   y = y + Wrap(text, W - 2 * PAD, ask) + 14
-  for _, w in ipairs({ { a, optA }, { b, optB } }) do
+  local reps = command == nil and { repA, repB } or { "", "" }   -- only the saga's choices touch your standing
+  for i, w in ipairs({ { a, optA }, { b, optB } }) do
     local card, s = w[1], w[2]
     local h = math.max(34, Wrap(card.label, W - 2 * PAD - 48, s) + 20)
+    local lines = RepLines(reps[i])
+    card.rep:ClearAllPoints(); card.rep:SetPoint("TOPLEFT", card.label, "BOTTOMLEFT", 0, -4)
+    if lines ~= "" then
+      h = h + Wrap(card.rep, W - 2 * PAD - 48, lines) + 4
+      card.rep:Show()
+    else
+      card.rep:Hide()
+    end
     card:SetHeight(h)
     card:ClearAllPoints(); card:SetPoint("TOP", f, "TOP", 0, -y)
     y = y + h + 8
@@ -189,6 +221,8 @@ ev:SetScript("OnEvent", function(_, _, prefix, msg, _, sender)
   end
   part = msg:match("^DECIDEFROM\t(.*)$")
   if part then from = part return end
+  local ra, rb = msg:match("^DECIDEREP\t([^\t]*)\t?(.*)$")
+  if ra then repA, repB = ra, rb or "" return end
   part = msg:match("^WAYQ\t(.*)$")
   if part then giverScene = giverScene .. part return end
   part = msg:match("^WAYA\t(.*)$")
@@ -210,7 +244,7 @@ ev:SetScript("OnEvent", function(_, _, prefix, msg, _, sender)
   if optA then
     -- whole options came in pieces; an older realm sends only the short ones here
     Show(question, wayA ~= "" and wayA or optA, wayB ~= "" and wayB or optB, nil, nil, from)
-    question, wayA, wayB, from = "", "", "", ""
+    question, wayA, wayB, from, repA, repB = "", "", "", "", "", ""
   elseif msg == "DECIDED" then
     if f.command ~= ".journey way" then f:Hide() end
   end
