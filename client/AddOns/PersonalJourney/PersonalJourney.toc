@@ -2,7 +2,7 @@
 ## Title: Personal Journey
 ## Notes: A button to start or end your own journey, journey texts read aloud through Companion Voice, the journal's pen, and Reply for letters from the people you know. Choose your title of honour on the character sheet.
 ## Author: aspollon
-## SavedVariablesPerCharacter: PersonalJourneyDB
+## SavedVariablesPerCharacter: PersonalJourneyDB, PersonalJourneyTitleDB
 PersonalJourney.lua
 Journal.lua
 Saga.lua

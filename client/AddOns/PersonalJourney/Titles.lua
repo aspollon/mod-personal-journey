@@ -1,34 +1,47 @@
--- Titles of honour on the character sheet: in CoA's Titles pane (else under the model) the borne one, a click lists
+-- Titles of honour on the character window: a button with the borne one (next to Hide gear), a click lists
 -- all the hero was given and sets one (.journey title n, no typing). The realm sends the list at login and whenever
 -- it changes (HTB/HTI/HTE).
 local PREFIX = "PJ"
 local list, borne, incoming, heard = {}, "", nil, false
 
-local pane = PaperDollTitlesPane                          -- CoA's Titles tab on the character sheet, when it has one
-local b = CreateFrame("Button", "PersonalJourneyTitleButton", pane or PaperDollFrame)
-b:SetSize(200, 22)
-if pane then
-  b:SetPoint("BOTTOM", pane, "BOTTOM", 0, 6)
-  b:SetFrameLevel(pane:GetFrameLevel() + 10)
-else
-  b:SetPoint("BOTTOM", CharacterModelFrame or PaperDollFrame, "BOTTOM", 0, 6)
-  b:SetFrameLevel((CharacterModelFrame or PaperDollFrame):GetFrameLevel() + 5)
+-- CoA (Ascension) has its own character window; AFK Hide Gear's button shows the way: a panel button on it
+local parent = _G["AscensionCharacterFrame"] or _G["CharacterFrame"] or PaperDollFrame
+local b = CreateFrame("Button", "PersonalJourneyTitleButton", parent, "UIPanelButtonTemplate")
+b:SetSize(150, 22)
+b:SetFrameStrata("DIALOG")
+b:SetFrameLevel((parent:GetFrameLevel() or 1) + 30)
+b:SetClampedToScreen(true)
+b:SetMovable(true)
+b:RegisterForDrag("LeftButton")
+b:SetScript("OnDragStart", b.StartMoving)
+b:SetScript("OnDragStop", function(self)
+  self:StopMovingOrSizing()
+  local x, y = self:GetLeft() - parent:GetLeft(), self:GetBottom() - parent:GetBottom()
+  PersonalJourneyTitleDB = { x = x, y = y }
+  self:ClearAllPoints()
+  self:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", x, y)
+end)
+local placed
+local function Place()
+  if placed then return end
+  placed = true
+  b:ClearAllPoints()
+  if PersonalJourneyTitleDB and PersonalJourneyTitleDB.x then
+    b:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", PersonalJourneyTitleDB.x, PersonalJourneyTitleDB.y)
+  elseif AFKHideGearButton then
+    b:SetPoint("RIGHT", AFKHideGearButton, "LEFT", -6, 0)
+  else
+    b:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -150, 110)
+  end
 end
-b:SetNormalFontObject("GameFontNormalSmall")
-b:SetHighlightFontObject("GameFontHighlightSmall")
-local bg = b:CreateTexture(nil, "BACKGROUND")
-bg:SetAllPoints()
-bg:SetTexture(0, 0, 0, 0.45)
-b:Hide()
 
 local function Label()
   if #list == 0 then
-    b:SetText("|cffaaaaaaTitles of honour: none yet|r")
+    b:SetText("Titles: none yet")
   else
-    b:SetText("Honour: " .. (borne ~= "" and ("<" .. borne .. ">") or "none borne") .. "  |cffaaaaaa(change)|r")
+    b:SetText(borne ~= "" and ("<" .. borne .. ">") or "Titles of honour")
   end
-  b:SetWidth(math.min(230, (b:GetFontString():GetStringWidth() or 120) + 20))
-  b:Show()
+  b:SetWidth(math.min(260, math.max(130, (b:GetFontString():GetStringWidth() or 120) + 24)))
 end
 
 local menu = CreateFrame("Frame", "PersonalJourneyTitleMenu", UIParent, "UIDropDownMenuTemplate")
@@ -50,13 +63,15 @@ end, "MENU")
 b:SetScript("OnClick", function(self) if #list > 0 then ToggleDropDownMenu(1, nil, menu, self, 0, 0) end end)
 Label()
 -- no list yet (a realm without it, or it came before the add-on was ready): ask once when the sheet opens
-PaperDollFrame:HookScript("OnShow", function()
+parent:HookScript("OnShow", function()
+  Place()
   if not heard then heard = true; SendChatMessage(".journey sync", "SAY") end
 end)
 b:SetScript("OnEnter", function(self)
   GameTooltip:SetOwner(self, "ANCHOR_TOP")
   GameTooltip:AddLine("Title of honour")
   GameTooltip:AddLine("Given by the folk of the lands you helped (Personal Journey). Others see it under your name.", 1, 1, 1, true)
+  GameTooltip:AddLine("Click to choose. Drag to move.", 0.6, 0.6, 0.6)
   GameTooltip:Show()
 end)
 b:SetScript("OnLeave", function() GameTooltip:Hide() end)
