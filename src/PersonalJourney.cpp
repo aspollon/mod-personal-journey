@@ -2136,6 +2136,16 @@ namespace
 
     void TellTitle(Player* p);
 
+    // the hero's own titles for the add-on's chooser on the character sheet: HTB (borne), HTI each, HTE
+    void SendTitles(Player* p)
+    {
+        Titles const& t = g_titles[p->GetGUID().GetCounter()];
+        Whisper(p, "PJ\tHTB\t" + t.active);
+        for (std::string const& title : t.list)
+            Whisper(p, "PJ\tHTI\t" + title);
+        Whisper(p, "PJ\tHTE");
+    }
+
     void GiveTitle(Player* p, std::string title, std::string const& by)
     {
         title = Clean(title);
@@ -2154,7 +2164,8 @@ namespace
         Herald(p, by + " names you " + title);
         PersonalJourney_TextLog(p, "title", by + " names the hero " + title);
         ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + by + " names you |cffffd100" + title +
-                                                    "|r. (|cffffd100.journey title|r to choose which you bear.)");
+                                                    "|r. (Choose which you bear on your character sheet, or |cffffd100.journey title|r.)");
+        SendTitles(p);
         CoaChatBridge::Record(p, 0, std::string(p->GetName()) + " was named " + title + " by " + by + ".", 6);
         if (first)
             TellTitle(p);
@@ -4376,6 +4387,7 @@ namespace
         WorldPacket data;
         ChatHandler::BuildChatPacket(data, CHAT_MSG_WHISPER, LANG_ADDON, p, p, on ? "PJ\tON" : "PJ\tOFF");
         p->SendDirectMessage(&data);
+        SendTitles(p);
     }
 
 
@@ -4960,6 +4972,7 @@ public:
             CharacterDatabase.Execute("UPDATE `character_personal_journey_titles` SET `active` = (`title` = '{}') WHERE `guid` = {}",
                                       Esc(t.active), p->GetGUID().GetCounter());
             TellTitle(p);
+            SendTitles(p);
             handler->SendSysMessage("|cffe6c35c[Journey]|r " + (t.active.empty() ? std::string("You bear no title now.") : "You now bear the title |cffffd100" + t.active + "|r."));
             return true;
         }
