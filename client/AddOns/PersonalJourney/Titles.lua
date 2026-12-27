@@ -1,6 +1,7 @@
--- Titles of honour on the character window: a button with the borne one (next to Hide gear), a click lists
--- all the hero was given and sets one (.journey title n, no typing). The realm sends the list at login and whenever
--- it changes (HTB/HTI/HTE).
+-- Titles of honour in the character window's own Titles list: the title API answers for them too (ids after the
+-- real ones), so CoA's pane shows them beside the real titles and picking one sets it (.journey title n). Until that
+-- pane has asked for one of them, a button next to Hide gear offers the same list. The realm sends the list at login
+-- and whenever it changes (HTB/HTI/HTE).
 local PREFIX = "PJ"
 local list, borne, incoming, heard = {}, "", nil, false
 
@@ -17,7 +18,8 @@ b:SetScript("OnDragStart", b.StartMoving)
 b:SetScript("OnDragStop", function(self)
   self:StopMovingOrSizing()
   local x, y = self:GetLeft() - parent:GetLeft(), self:GetBottom() - parent:GetBottom()
-  PersonalJourneyTitleDB = { x = x, y = y }
+  PersonalJourneyTitleDB = PersonalJourneyTitleDB or {}
+  PersonalJourneyTitleDB.x, PersonalJourneyTitleDB.y = x, y
   self:ClearAllPoints()
   self:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", x, y)
 end)
@@ -44,6 +46,45 @@ local function Label()
   b:SetWidth(math.min(260, math.max(130, (b:GetFontString():GetStringWidth() or 120) + 24)))
 end
 
+-- the title API, with ours after the real ones
+local realNum, realName, realKnown, realCurrent, realSet = GetNumTitles, GetTitleName, IsTitleKnown, GetCurrentTitle, SetCurrentTitle
+local function ours(id) local n = realNum(); id = tonumber(id) or 0; return id > n and id - n or nil, n end
+GetNumTitles = function() return realNum() + #list end
+GetTitleName = function(id, ...)
+  local i = ours(id)
+  if i then
+    if not (PersonalJourneyTitleDB and PersonalJourneyTitleDB.pane) then   -- the pane lists ours: the button can go
+      PersonalJourneyTitleDB = PersonalJourneyTitleDB or {}
+      PersonalJourneyTitleDB.pane = true
+      b:Hide()
+    end
+    return list[i] and (list[i] .. " ") or nil
+  end
+  return realName(id, ...)
+end
+IsTitleKnown = function(id, ...)
+  local i = ours(id)
+  if i then return list[i] and 1 or nil end
+  return realKnown(id, ...)
+end
+GetCurrentTitle = function(...)
+  local cur = realCurrent(...)
+  if borne ~= "" and (not cur or cur <= 0) then
+    for i, t in ipairs(list) do if t == borne then return realNum() + i end end
+  end
+  return cur
+end
+SetCurrentTitle = function(id, ...)
+  local i = ours(id)
+  if i then
+    realSet(-1)                                           -- one title at a time, as the pane expects
+    SendChatMessage(".journey title " .. i, "SAY")
+    return
+  end
+  if borne ~= "" then SendChatMessage(".journey title 0", "SAY") end
+  return realSet(id, ...)
+end
+
 local menu = CreateFrame("Frame", "PersonalJourneyTitleMenu", UIParent, "UIDropDownMenuTemplate")
 local function Choose(_, n) SendChatMessage(".journey title " .. n, "SAY") end
 UIDropDownMenu_Initialize(menu, function()
@@ -65,6 +106,7 @@ Label()
 -- no list yet (a realm without it, or it came before the add-on was ready): ask once when the sheet opens
 parent:HookScript("OnShow", function()
   Place()
+  if PersonalJourneyTitleDB and PersonalJourneyTitleDB.pane then b:Hide() end
   if not heard then heard = true; SendChatMessage(".journey sync", "SAY") end
 end)
 b:SetScript("OnEnter", function(self)

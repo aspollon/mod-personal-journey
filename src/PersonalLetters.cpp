@@ -107,7 +107,7 @@ namespace
         std::string names;
         for (LetterContact const& c : h.contacts)
             if (c.kind == LK_NPC && names.size() + c.name.size() < 230)
-                names += (names.empty() ? "" : "|") + c.name;
+                names += (names.empty() ? "" : "\t") + c.name;   // not '|': the client reads |T, |H... as escapes
         LetterWhisper(p, "PJ\tLETTERS\t" + names);
     }
 

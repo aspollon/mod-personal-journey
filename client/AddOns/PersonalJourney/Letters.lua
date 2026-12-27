@@ -19,6 +19,6 @@ ev:SetScript("OnEvent", function(_, _, prefix, msg, _, sender)
   local list = msg:match("^LETTERS\t(.*)$")
   if not list then return end
   wipe(writers)
-  for name in list:gmatch("[^|]+") do writers[name:lower()] = true end
+  for name in list:gmatch("[^\t|]+") do writers[name:lower()] = true end   -- tabs now; '|' from older realms
   Free()
 end)
