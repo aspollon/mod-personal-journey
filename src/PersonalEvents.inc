@@ -430,7 +430,7 @@
                              : ": the folk of the village celebrate something - a feast, a wedding, a harvest - and the passers-by are"
                                " asked to dance with them") << "\n";
         o << "Reply with one JSON object: type (one of the above), foe (for raid, champion, rescue: the name of one band from the"
-             " list, exactly; beasts are a pack, a nest or a brood, their leader a great one of their kind, and a captive of theirs"
+             " list, exactly, and the very creatures your title and text tell of; beasts are a pack, a nest or a brood, their leader a great one of their kind, and a captive of theirs"
              " is someone trapped or cornered by them), alert (what everyone sees flash on the screen: at most eight words, like a herald's cry), title"
              " (a quest title), text (two or three sentences: what is happening and why, in the voice of the world, no game terms),"
              " objective (one short line: what to do), done (one or two sentences when it is over, as the folk would say it).";
@@ -536,6 +536,23 @@
         for (Group const& g : s.groups)
             if (!band && mentions(Lower(e.title + " " + e.text + " " + e.objective), g))
                 band = &g;
+        // the words win over the foe field: a raid told as trolls coming must not send wolves
+        {
+            std::string const told = Lower(e.title + " " + e.text + " " + e.objective + " " + e.alert);
+            Group const* spoken = nullptr;
+            uint32 spokenOf = 0;
+            for (Group const& g : s.groups)
+                if (mentions(told, g))
+                {
+                    spoken = &g;
+                    ++spokenOf;
+                }
+            if (spokenOf == 1 && band != spoken && !(band && mentions(told, *band)))
+            {
+                LOG_INFO("module", "Personal Journey: event foe \"{}\" is not who the story tells of; {} come instead.", foe, spoken->key);
+                band = spoken;
+            }
+        }
         // a story about one band must not send another: then no event at all
         if (!band && (kind == E_RAID || kind == E_CHAMPION || kind == E_RESCUE))
         {
@@ -726,6 +743,8 @@
         Mark(e);
         Alert(e, e.alert.empty() ? e.title : e.alert, false);
         LOG_INFO("module", "Personal Journey: event \"{}\" ({}) begins near {}.", e.title, EvTypeName[kind], e.place);
+        PersonalJourney_TextLog(hero, "event", e.title + " (" + EvTypeName[kind] + (e.foeName.empty() ? "" : ", foe " + e.foeName) + "): " +
+                                e.text + " Objective: " + e.objective);
     }
 
     void Join(Event& e, Player* p)
