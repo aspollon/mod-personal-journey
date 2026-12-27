@@ -3141,7 +3141,12 @@ namespace
                     while (!w.empty() && !std::isalpha(uint8(w.back())))
                         w.pop_back();
                     // short words whole ("boar"), longer ones without their ending ("fanatics")
-                    if (w.size() < 4 || w == "young" || w == "small" || w == "large" || w == "elder")
+                    // and the parts any beast gives: "meat" must not let a story of wolf meat pass for boar meat
+                    static std::set<std::string> const parts = { "meat", "flesh", "hide", "pelt", "skin", "fang", "claw",
+                        "tooth", "teeth", "scale", "wing", "blood", "feather", "horn", "bone", "tail", "heart", "essence",
+                        "dust", "shard", "fragment", "piece", "chunk", "bundle", "sample", "egg", "leather", "scrap", "stringy",
+                        "tough", "tender", "chunky", "thick", "ruined", "broken", "lean" };
+                    if (w.size() < 4 || w == "young" || w == "small" || w == "large" || w == "elder" || parts.count(w))
                         continue;
                     if (body.find(w.size() >= 5 ? w.substr(0, w.size() - 1) : w) != std::string::npos)
                     {
