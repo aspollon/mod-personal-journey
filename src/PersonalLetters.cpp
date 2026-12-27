@@ -564,15 +564,37 @@ public:
         std::string const body = LetterReadString(w, ok);
         if (!ok || to.empty())
             return true;
+        // the client may tidy the name like a character's (no spaces, first letter only capital, cut at a space):
+        // compare letters alone, a cut name by its start, and with several such writers take the latest
+        auto letters = [](std::string const& t)
+        {
+            std::string o;
+            for (char ch : t)
+                if (std::isalpha(static_cast<unsigned char>(ch)))
+                    o += char(std::tolower(static_cast<unsigned char>(ch)));
+            return o;
+        };
+        std::string const want = letters(to);
+        if (want.empty())
+            return true;
+        LetterContact const* best = nullptr;
         for (LetterContact const& c : it->second.contacts)
-            if (c.kind == LK_NPC && LetterLower(c.name) == to)
-            {
-                if (!body.empty())
-                    HeroWroteLetter(p, LK_NPC, c.id, subject, body);
-                p->SendMailResult(0, MAIL_SEND, MAIL_OK);
-                return false;   // attachments and money stay with the hero: a courier only carries words
-            }
-        return true;
+        {
+            if (c.kind != LK_NPC)
+                continue;
+            std::string const have = letters(c.name);
+            if ((have == want || (want.size() >= 4 && have.compare(0, want.size(), want) == 0)) && (!best || c.lastLetter > best->lastLetter))
+                best = &c;
+        }
+        if (!best)
+        {
+            LOG_INFO("module", "Personal Journey: {} wrote to \"{}\", who is none of the writers they know.", p->GetName(), to);
+            return true;
+        }
+        if (!body.empty())
+            HeroWroteLetter(p, LK_NPC, best->id, subject, body);
+        p->SendMailResult(0, MAIL_SEND, MAIL_OK);
+        return false;   // attachments and money stay with the hero: a courier only carries words
     }
 };
 
