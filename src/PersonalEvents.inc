@@ -25,7 +25,7 @@
         uint32 worldBoss = 10;        // percent of a max-level hero's events that may be a world boss abroad
     } g_ec;
 
-    struct Group { std::string key; std::vector<uint32> entries; uint32 count = 0; float x = 0, y = 0; uint32 faction = 0, family = 0; bool wild = false; };
+    struct Group { std::string key; std::vector<uint32> entries; uint32 count = 0; float x = 0, y = 0, z = 0; uint32 faction = 0, family = 0; bool wild = false; };
 
     struct Event
     {
@@ -126,6 +126,11 @@
     Position Ground(Map* m, float x, float y, float z)
     {
         float h = m->GetHeight(PHASEMASK_NORMAL, x, y, z + 10.0f, true, 50.0f);
+        // nothing near the guess (a slope, a cliff): the first ground from well above, else the bare land
+        if (h <= INVALID_HEIGHT)
+            h = m->GetHeight(PHASEMASK_NORMAL, x, y, z + 150.0f, true, 400.0f);
+        if (h <= INVALID_HEIGHT)
+            h = m->GetGridHeight(x, y);
         return Position(x, y, h > INVALID_HEIGHT ? h + 0.5f : z, 0.0f);
     }
 
@@ -245,6 +250,7 @@
                 g.wild = g.wild || (beast && !c->IsHostileTo(p));
                 g.x += c->GetPositionX();
                 g.y += c->GetPositionY();
+                g.z += c->GetPositionZ();
                 ++g.count;
             }
             else if (t->type == CREATURE_TYPE_HUMANOID && c->IsFriendlyTo(p))
@@ -299,6 +305,7 @@
             {
                 g.x /= g.count;
                 g.y /= g.count;
+                g.z /= g.count;
                 s.groups.push_back(g);
             }
         s.place = AreaName(p->GetAreaId());
@@ -618,7 +625,7 @@
             {
                 e.sx = band->x;
                 e.sy = band->y;
-                e.sz = e.cz;
+                e.sz = band->z;   // their own height: the village's may be far above a valley floor
             }
             if (kind != E_WORLDBOSS)
                 e.leader = LeaderFor(*band, level);
