@@ -2658,7 +2658,7 @@ namespace
         s.deciding = true;
         // the window names where the choice comes from (Chris, 25 Dec 2026: news, an act's end, a consequence)
         s.from = mid ? (teller.empty() ? std::string("News, as you hand in your task") : "News from " + teller)
-                     : "The end of Act " + std::to_string(s.actNo) + ": " + done.title;
+                     : "The end of Act " + std::to_string(std::max<uint32>(1, s.actNo - 1)) + ": " + done.title;   // already counted on
         ObjectGuid::LowType guid = p->GetGUID().GetCounter();
         if (!CoaChatBridge::GenerateJson(o.str(), 1400, ChoiceSchema, [guid](bool ok, std::string const& text)
             {
