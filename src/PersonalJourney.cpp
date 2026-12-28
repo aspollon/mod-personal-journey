@@ -45,6 +45,7 @@
 #include "WorldSession.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -2051,6 +2052,64 @@ namespace
         return { "", kept };
     }
 
+    // letters and digits only, small: "The Chill of the Outcasts." and "the chill of the outcasts" are one
+    std::string Bare(std::string const& t)
+    {
+        std::string out;
+        for (unsigned char c : t)
+            if (std::isalnum(c) || c >= 0x80)
+                out += char(std::tolower(c));
+        return out;
+    }
+
+    // Was an act of this title told already, in this saga or an earlier one? `past` names each as: Act N, "title": ...
+    bool ActTold(Saga const& s, std::string const& title)
+    {
+        std::string const want = Bare(title);
+        if (want.empty())
+            return false;
+        std::istringstream lines(s.past);
+        for (std::string l; std::getline(lines, l);)
+        {
+            size_t a = l.rfind("Act ", 0) == 0 ? l.find(", \"") : std::string::npos;
+            size_t b = a == std::string::npos ? a : l.find("\": ", a + 3);
+            if (b != std::string::npos && Bare(l.substr(a + 3, b - a - 3)) == want)
+                return true;
+        }
+        return false;
+    }
+
+    // The acts told so far, by title, newest last.
+    std::string ToldActs(Saga const& s)
+    {
+        std::vector<std::string> titles;
+        std::istringstream lines(s.past);
+        for (std::string l; std::getline(lines, l);)
+        {
+            size_t a = l.rfind("Act ", 0) == 0 ? l.find(", \"") : std::string::npos;
+            size_t b = a == std::string::npos ? a : l.find("\": ", a + 3);
+            if (b != std::string::npos)
+                titles.push_back(l.substr(a + 2, b + 1 - a - 2));
+        }
+        std::string out;
+        for (size_t i = titles.size() > 12 ? titles.size() - 12 : 0; i < titles.size(); ++i)
+            out += (out.empty() ? "" : ", ") + titles[i];
+        return out;
+    }
+
+    // The same question put to the hero before (each decision keeps the first 160 letters of its question)?
+    bool AskedBefore(Saga const& s, std::string const& ask)
+    {
+        std::string const want = Bare(ask.substr(0, 160));
+        if (want.size() < 20)
+            return false;
+        std::istringstream lines(s.decisions);
+        for (std::string l; std::getline(lines, l);)
+            if (size_t e = l.find(" - chose: "); e != std::string::npos && Bare(l.substr(0, e)) == want)
+                return true;
+        return false;
+    }
+
     void SaveSaga(ObjectGuid::LowType guid, Saga const& s)
     {
         std::string acts;
@@ -2099,6 +2158,19 @@ namespace
             s.factionB = f[13].Get<std::string>();
             s.actLen = f[14].Get<uint32>();
             s.mains = f[15].Get<uint32>();
+        }
+        // plans from before acts were checked could hold the acts already told once more: those not begun yet go
+        for (size_t i = s.acts.size(); i-- > 0;)
+        {
+            bool twice = ActTold(s, s.acts[i].title);
+            for (size_t k = 0; k < i; ++k)
+                twice = twice || Bare(s.acts[k].title) == Bare(s.acts[i].title);
+            if (twice && (i > 0 || (!s.written && s.climaxTitle.empty() && s.question.empty())))
+            {
+                if (!i)
+                    s.situation.clear();
+                s.acts.erase(s.acts.begin() + i);
+            }
         }
         bool story = false;
         if (QueryResult r = CharacterDatabase.Query("SELECT `villain`, `stakes`, `situation`, `cast`, `threads` FROM "
@@ -2503,8 +2575,12 @@ namespace
             for (size_t i = 0; i < s.acts.size(); ++i)
                 o << (i ? "; then act " + std::to_string(s.actNo + i) : ": ") << " \"" << s.acts[i].title << "\" - " << s.acts[i].goal;
             o << ".\nPlan the next " << want << " act(s), after those. Keep saga_title, thread, villain, stakes, ally and loose_end"
-                 " as they are.\n";
+                 " as they are.\nThe fields act1_" << (want > 1 ? " to act" + std::to_string(want) + "_" : std::string()) << " are for these"
+                 " NEW acts: act1_ is the saga's act " << (s.actNo + have) << ", not its first one. Do not write down the acts above again.\n";
         }
+        if (std::string told = ToldActs(s); !told.empty())
+            o << "Acts told already: " << told << ". None of them comes again, under this name or another: every new act brings"
+                 " another trouble, another deed and another foe, and the tale is further on than before.\n";
         uint32 first = fresh ? 1 : s.actNo + have;
         if (first + want - 1 >= g_sc.acts)
             o << "Act " << g_sc.acts << " is the saga's finale: the villain is faced and the great trouble ended.\n";
@@ -2697,7 +2773,7 @@ namespace
                 s.optB = JsonField(text, "option_b");
                 s.factionA = JsonField(text, "faction_a");
                 s.factionB = JsonField(text, "faction_b");
-                if (!d.ok || s.question.size() < 10 || s.optA.empty() || s.optB.empty())
+                if (!d.ok || s.question.size() < 10 || s.optA.empty() || s.optB.empty() || AskedBefore(s, AskOf(s.question)))
                 {
                     s.question.clear();   // no choice this time: the story simply goes on
                     PlanSaga(p, s);
@@ -2712,7 +2788,7 @@ namespace
             }
             s.planning = false;
             std::string title = JsonField(text, "saga_title"), thread = JsonField(text, "thread");
-            uint32 got = 0;
+            uint32 got = 0, twice = 0;
             for (int i = 1; i <= 3; ++i)
             {
                 std::string k = "act" + std::to_string(i) + "_";
@@ -2724,11 +2800,21 @@ namespace
                 a.zone = ZoneByName(p, a.where);
                 if (a.title.empty() || a.goal.empty() || s.actNo + s.acts.size() > g_sc.acts)
                     break;   // the model may write more acts than were asked for
+                if (ActTold(s, a.title) || std::any_of(s.acts.begin(), s.acts.end(), [&a](Act const& o)
+                    { return Bare(o.title) == Bare(a.title) || Bare(o.goal) == Bare(a.goal); }))
+                {
+                    ++twice;   // the model wrote down the saga so far once more: not told twice
+                    continue;
+                }
                 s.acts.push_back(a);
                 ++got;
             }
+            if (twice)
+                LOG_INFO("module", "Personal Journey: {} planned act(s) for {} were told already and are left out.", twice, p->GetName());
             if (!d.ok || !got)
             {
+                if (twice && s.acts.empty() && !s.title.empty() && s.fails >= 3)
+                    s.actNo = g_sc.acts + 1;   // nothing new comes to the model for this saga: the next one begins
                 s.retryAt = GameTime::GetGameTime().count() + std::min<uint32>(600, 30u << std::min<uint32>(s.fails++, 4));
                 continue;
             }
@@ -2751,6 +2837,8 @@ namespace
                 Herald(p, "A new saga begins: " + s.title);
                 CoaChatBridge::Happened(p, "A new chapter of your life began: " + s.title + ". " + s.thread);
             }
+            if (s.situation.empty() && !s.acts.empty() && !s.written)
+                s.situation = s.acts.front().start;   // the next act was not planned yet when the last one ended
             LOG_INFO("module", "Personal Journey: {} new act(s) for {}'s saga \"{}\".", got, p->GetName(), s.title);
             {
                 std::string plan = s.title + ": " + s.thread + "\nVillain: " + s.villain + "\nStakes: " + s.stakes + "\nSituation: " + s.situation;
@@ -3500,8 +3588,11 @@ namespace
         if (jp.lastType == J_TALK && (!kinds[J_KILL].empty() || !kinds[J_COLLECT].empty() || !kinds[J_EXPLORE].empty() ||
                                       !kinds[J_DUNGEON].empty()))
             kinds[J_TALK].clear();
-        for (auto& k : kinds)   // not the same person, creature, thing or place again soon
+        bool anyFresh = false;
+        std::array<bool, J_TYPES> stale{};
+        for (uint8 t = 0; t < J_TYPES; ++t)   // not the same person, creature, thing or place again soon
         {
+            auto& k = kinds[t];
             auto seen = [&](Choice const& c)
             {
                 return c.entry == jp.declinedTarget || std::find(jp.recent.begin(), jp.recent.end(), c.entry) != jp.recent.end();
@@ -3510,9 +3601,16 @@ namespace
             for (Choice const& c : k)
                 if (!seen(c))
                     fresh.push_back(c);
+            stale[t] = !k.empty() && fresh.empty();
             if (!fresh.empty())
+            {
                 k = fresh;
+                anyFresh = true;
+            }
         }
+        for (uint8 t = 0; t < J_TYPES; ++t)   // a kind of work with only old targets waits while another has new ones
+            if (stale[t] && anyFresh && jp.pWant != t)
+                kinds[t].clear();
         if (jp.declinedType < J_TYPES)
         {
             bool other = false;
