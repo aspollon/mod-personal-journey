@@ -130,6 +130,8 @@ namespace
         uint32 target2 = 0, target3 = 0, count2 = 0, count3 = 0;   // a mixed hunt: more kinds of creature
         std::string title, text, objective, progress, done, greeting;
         std::string giverKey, giverName;   // the very person who asked (a townsperson by their spawn); not saved
+        uint16 gmap = 0;             // where the giver stood when they asked (not saved)
+        float gx = 0, gy = 0;
         Origin endAt;                // where the one who takes it back stands (the next task is written for there)
         std::vector<QuestPOI> poi;   // where the map shows it; worked out again on every Apply
         std::vector<uint32> rewards; // the three items to choose from
@@ -212,6 +214,9 @@ namespace
     std::unordered_map<uint32, std::vector<uint32>> g_loot;           // loot id -> common plain items
     std::unordered_map<uint32, uint32> g_mapArea;                     // zone -> its WorldMapArea id
     std::unordered_map<uint32, uint32> g_continentArea;               // map -> the WorldMapArea of its continent map
+    struct MapRect { uint16 map = 0; float left = 0, right = 0, top = 0, bottom = 0; };
+    std::unordered_map<uint32, MapRect> g_mapRect;                    // WorldMapArea id -> the square of the world it shows
+    std::unordered_map<ObjectGuid::LowType, std::string> g_marksTold; // hero -> the map marks his add-on has
     uint32 g_nextShell[J_TYPES] = {};
     struct Lent { uint32 giver = 0, ender = 0; std::set<ObjectGuid::LowType> holders; std::vector<QuestPOI> poi;
                   bool explore = false; uint16 map = 0; float x = 0, y = 0, z = 0; };
@@ -1657,6 +1662,114 @@ namespace
         AreaOf(g_givers, j.giver, map, x, y, 1.0f, 15.0f, -1, 1, 1, j.poi);
     }
 
+    void Whisper(Player* p, std::string const& msg);
+
+    // One mark for the add-on: who, what, and the spot on every map that can show it - the giver's zone, the zone the
+    // hero is in (the minimap reckons from that one) and the continent. Per map: id:x:y:width:height, x and y as a
+    // share of the map (outside 0..1 when it lies beyond), width and height in yards.
+    std::string MapMark(Player* p, char kind, uint16 map, float x, float y, std::string who, std::string what)
+    {
+        std::vector<uint32> areas;
+        auto add = [&areas, map](std::unordered_map<uint32, uint32> const& from, uint32 key)
+        {
+            auto a = from.find(key);
+            if (a == from.end() || std::find(areas.begin(), areas.end(), a->second) != areas.end())
+                return;
+            auto r = g_mapRect.find(a->second);
+            if (r != g_mapRect.end() && r->second.map == map)
+                areas.push_back(a->second);
+        };
+        float const z = p->GetMapId() == map ? p->GetPositionZ() : 0.0f;
+        add(g_mapArea, sMapMgr->GetZoneId(PHASEMASK_NORMAL, map, x, y, z));
+        if (p->GetMapId() == map)
+            add(g_mapArea, p->GetZoneId());
+        add(g_continentArea, map);
+        if (areas.empty())
+            return "";
+        for (std::string* t : { &who, &what })   // an addon message holds little
+        {
+            for (char& c : *t)
+                if (c == '\t' || c == '\n' || c == '\r' || c == '|')
+                    c = ' ';
+            if (t->size() > 48)
+            {
+                size_t cut = 45;
+                while (cut && (static_cast<unsigned char>((*t)[cut]) & 0xC0) == 0x80)   // never inside a letter
+                    --cut;
+                *t = t->substr(0, cut) + "...";
+            }
+        }
+        std::string out = std::string("PJ\tMARK\t") + kind + "\t" + who + "\t" + what + "\t";
+        for (size_t i = 0; i < areas.size(); ++i)
+        {
+            MapRect const& r = g_mapRect[areas[i]];
+            float const w = r.left - r.right, h = r.top - r.bottom;
+            char b[80];
+            std::snprintf(b, sizeof(b), "%s%u:%.4f:%.4f:%.0f:%.0f", i ? " " : "", areas[i], (r.left - y) / w, (r.top - x) / h, w, h);
+            out += b;
+        }
+        return out;
+    }
+
+    // Tells the add-on where the people stand who ask something of the hero ("!") or wait for his word ("?"): the
+    // game shows quest givers on the minimap only close by, and on the world map never.
+    void SendMarks(Player* p, JPlayer const* jp)
+    {
+        std::vector<std::string> marks;
+        auto name = [](JQuest const& q, uint32 entry)
+        {
+            if (entry == q.giver && !q.giverName.empty())
+                return q.giverName;
+            CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(entry);
+            return t ? t->Name : std::string();
+        };
+        auto put = [&](char kind, uint16 map, float x, float y, std::string const& who, std::string const& what)
+        {
+            if (std::string m = MapMark(p, kind, map, x, y, who, what); !m.empty())
+                marks.push_back(m);
+        };
+        auto offered = [&](JQuest const& q)
+        {
+            if (q.gx != 0.0f || q.gy != 0.0f)
+                put('!', q.gmap, q.gx, q.gy, name(q, q.giver), q.title);
+        };
+        auto done = [&](JQuest const& q)
+        {
+            if (!q.shell || p->GetQuestStatus(q.shell) != QUEST_STATUS_COMPLETE)
+                return;
+            if (q.type == J_TALK && (q.endAt.x != 0.0f || q.endAt.y != 0.0f))
+                put('?', q.endAt.map, q.endAt.x, q.endAt.y, name(q, q.ender), q.title);
+            else if (q.ender == q.giver && (q.gx != 0.0f || q.gy != 0.0f))
+                put('?', q.gmap, q.gx, q.gy, name(q, q.ender), q.title);
+            else if (Spot const* s = NearestSpawn(g_givers, q.ender, uint16(p->GetMapId()), p->GetPositionX(), p->GetPositionY()))
+                put('?', s->map, s->x, s->y, name(q, q.ender), q.title);
+        };
+        if (jp && jp->enabled)
+        {
+            if (jp->state == S_OFFERED)
+                offered(jp->q);
+            else if (jp->state == S_CHOOSING)   // two ways laid out: no quest yet, but someone who asks
+                put('!', uint16(jp->offerMap), jp->offerX, jp->offerY, jp->pGiverName, "");
+            else if (jp->state == S_ACTIVE)
+                done(jp->q);
+            for (JQuest const& q : jp->sides)
+                if (q.taken)
+                    done(q);
+                else
+                    offered(q);
+        }
+        std::string all;
+        for (std::string const& m : marks)
+            all += m + "\n";
+        std::string& told = g_marksTold[p->GetGUID().GetCounter()];
+        if (told == all)
+            return;
+        told = all;
+        Whisper(p, "PJ\tMARKS");   // the old ones go
+        for (std::string const& m : marks)
+            Whisper(p, m);
+    }
+
     // Answers the client's map query for a journey quest; every other quest as the core would.
     void SendPoi(Player* p, std::vector<uint32> const& ids)
     {
@@ -2959,6 +3072,9 @@ namespace
         {
             q.giverKey = CoaChatBridge::NpcKey(who);
             q.giverName = CoaChatBridge::NpcName(who);
+            q.gmap = uint16(who->GetMapId());
+            q.gx = who->GetPositionX();
+            q.gy = who->GetPositionY();
         }
         if (!jp.pNamed)
             for (std::string* line : { &q.greeting, &q.text, &q.objective, &q.progress, &q.done })
@@ -4139,6 +4255,9 @@ namespace
             }
             Start(p, jp);
         }
+        for (auto const& [guid, jp] : g_players)
+            if (Player* p = ObjectAccessor::FindPlayerByLowGUID(guid); p && p->IsInWorld() && !p->IsBeingTeleported())
+                SendMarks(p, &jp);
     }
 
     // ---- start-up data ---------------------------------------------------------------------------------------
@@ -4295,6 +4414,7 @@ namespace
                 g_heirlooms.push_back(id);
         g_mapArea.clear();
         g_continentArea.clear();
+        g_mapRect.clear();
         struct Rect { uint16 map; uint32 zone; float left, right, top, bottom; };
         std::vector<Rect> rects;   // each zone's square on the world map, for givers the spawn table gives no zone
         // zone -> world map, from the server's own WorldMapArea.dbc (the core does not load it); quest_poi below fills gaps
@@ -4319,6 +4439,8 @@ namespace
                         g_continentArea.emplace(map, id);   // the first row of a map without a zone: its continent
                     float b[4];   // left (largest y), right, top (largest x), bottom
                     std::memcpy(b, row.data() + 16, 16);
+                    if (b[0] > b[1] && b[2] > b[3])
+                        g_mapRect[id] = { uint16(map), b[0], b[1], b[2], b[3] };
                     if (zone && b[0] > b[1] && b[2] > b[3])
                         rects.push_back({ uint16(map), zone, b[0], b[1], b[2], b[3] });
                 }
@@ -4423,6 +4545,7 @@ namespace
         WorldPacket data;
         ChatHandler::BuildChatPacket(data, CHAT_MSG_WHISPER, LANG_ADDON, p, p, on ? "PJ\tON" : "PJ\tOFF");
         p->SendDirectMessage(&data);
+        g_marksTold.erase(p->GetGUID().GetCounter());   // a fresh add-on: the map marks again
         SendTitles(p);
     }
 
@@ -4624,6 +4747,13 @@ public:
 
     void OnPlayerLogin(Player* player) override
     {
+        // shells once done, from the time they were repeatable (or a crash right after a turn-in): free to be lent again
+        std::vector<uint32> stale;
+        for (uint32 id : player->getRewardedQuests())
+            if (IsShell(id))
+                stale.push_back(id);
+        for (uint32 id : stale)
+            player->RemoveRewardedQuest(id, false);
         if (g_cfg.enabled && !player->GetSession()->IsBot())
         {
             EventLogin(player);
@@ -4635,6 +4765,7 @@ public:
     void OnPlayerLogout(Player* player) override
     {
         g_titleTold.erase(player->GetGUID().GetCounter());
+        g_marksTold.erase(player->GetGUID().GetCounter());
         for (auto& [viewer, told] : g_titleTold)
             told.erase(player->GetGUID().GetCounter());
         g_titles.erase(player->GetGUID().GetCounter());
@@ -4762,6 +4893,7 @@ public:
     {
         if (!IsShell(quest->GetQuestId()))
             return;
+        player->RemoveRewardedQuest(quest->GetQuestId());   // the shell will be another task one day
         auto it = g_players.find(player->GetGUID().GetCounter());
         if (it != g_players.end())
             if (JQuest* side = SideOf(it->second, quest->GetQuestId()))

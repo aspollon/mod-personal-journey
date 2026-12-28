@@ -86,6 +86,12 @@ The client add-on `PersonalJourney` (AFK Realm copies it into the client) puts a
 click it to turn your journey on or off, shift-drag it to slide it round the map. It lights up while the journey is on, and it only
 appears on a realm that runs this module.
 
+## Finding who asks
+
+Whoever has a task for you carries the yellow exclamation mark, and whoever waits for your word the yellow question mark,
+like any quest giver. The add-on also shows them on the world map (zone and continent) and on the minimap: at its edge while
+they are further off, so you know which way to go; point at a sign for the name, the task and the distance.
+
 ## Voices
 
 With Companion Voice (AFK Realm's Voices), the add-on reads a journey task's text aloud when its window opens -
