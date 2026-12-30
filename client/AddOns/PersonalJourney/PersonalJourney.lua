@@ -159,6 +159,17 @@ GameTooltip:HookScript("OnTooltipSetUnit", function(tip)
   if t then tip:AddLine("<" .. t .. ">", 1, 0.82, 0) tip:Show() end
 end)
 
+-- CoA's "Quest Discovered!" boxes in the objectives: on a journey such a quest cannot be taken, so its box goes
+local function NoOffers()
+  if not (GetNumAutoQuestPopUps and GetAutoQuestPopUp and RemoveAutoQuestPopUp) then return end
+  local gone
+  for i = GetNumAutoQuestPopUps() or 0, 1, -1 do
+    local id, kind = GetAutoQuestPopUp(i)
+    if id and kind == "OFFER" then RemoveAutoQuestPopUp(id) gone = true end
+  end
+  if gone and WatchFrame_Update then pcall(WatchFrame_Update) end
+end
+
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("CHAT_MSG_ADDON")
@@ -178,6 +189,7 @@ ev:SetScript("OnEvent", function(_, event, prefix, msg, channel, sender)
     if title then titles[title] = true; return end
     local name, race, sex = msg:match("^VOICE\t([^\t]+)\t(%a*)\t(%d)$")
     if name then looks[name] = { race = race ~= "" and race or nil, sex = tonumber(sex) }; return end
+    if msg == "NOOFFERS" then NoOffers() return end
     if msg ~= "ON" and msg ~= "OFF" then return end   -- the other files' messages (journal, saga, letters)
     on = (msg == "ON")
     b:Show(); Show()

@@ -4645,6 +4645,8 @@ namespace
         p->SendDirectMessage(&data);
         g_marksTold.erase(p->GetGUID().GetCounter());   // a fresh add-on: the map marks again
         SendTitles(p);
+        if (on && g_cfg.hideStandard)
+            Whisper(p, "PJ\tNOOFFERS");   // boxes from before go
     }
 
 
@@ -4788,11 +4790,56 @@ private:
     uint32 _timer = 0;
 };
 
+// SMSG 0x927: { uint32 quest, uint32 0 offer | 1 complete }
+constexpr uint16 SMSG_AUTO_QUEST = 0x0927;
+std::mutex g_heldLock;
+std::unordered_map<uint32, std::set<uint32>> g_held;   // offers that came before the journey was loaded
+
+static void AnswerHeld(Player* p)
+{
+    std::set<uint32> held;
+    {
+        std::lock_guard<std::mutex> lock(g_heldLock);
+        auto it = g_held.find(p->GetGUID().GetCounter());
+        if (it == g_held.end())
+            return;
+        held.swap(it->second);
+        g_held.erase(it);
+    }
+    for (uint32 quest : held)   // passes the hook again, which knows by now
+    {
+        WorldPacket offer(SMSG_AUTO_QUEST, 8);
+        offer << quest << uint32(0);
+        p->SendDirectMessage(&offer);
+    }
+}
+
 // The client asks where its quests are; journey quests have no rows in quest_poi, so the answer is ours.
 class PersonalJourneyServer : public ServerScript
 {
 public:
-    PersonalJourneyServer() : ServerScript("PersonalJourneyServer", { SERVERHOOK_CAN_PACKET_RECEIVE }) { }
+    PersonalJourneyServer() : ServerScript("PersonalJourneyServer", { SERVERHOOK_CAN_PACKET_RECEIVE, SERVERHOOK_CAN_PACKET_SEND }) { }
+
+    // CoA's "Quest Discovered!" box (Hero's Call, Warchief's Command, Pale Reach): on a journey the quest cannot be
+    // taken and the box cannot be sent away, so it does not come. At the login the call boards speak before the journey
+    // is loaded: such an offer waits until it is known whether there is one.
+    bool CanPacketSend(WorldSession* session, WorldPacket const& packet) override
+    {
+        if (packet.GetOpcode() != SMSG_AUTO_QUEST || packet.size() < 8 || !g_cfg.enabled || !g_cfg.hideStandard || !session || session->IsBot())
+            return true;
+        uint32 const quest = packet.read<uint32>(0), kind = packet.read<uint32>(4);
+        Player* p = session->GetPlayer();
+        if (kind != 0 || IsShell(quest) || !p)   // 1: a quest one has is done
+            return true;
+        uint32 const me = p->GetGUID().GetCounter();
+        if (!g_players.count(me))
+        {
+            std::lock_guard<std::mutex> lock(g_heldLock);
+            g_held[me].insert(quest);
+            return false;
+        }
+        return !Journeying(p);
+    }
 
     bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
     {
@@ -4857,6 +4904,7 @@ public:
             EventLogin(player);
             Load(player);
             SendState(player, g_players[player->GetGUID().GetCounter()].enabled);
+            AnswerHeld(player);
         }
     }
 
