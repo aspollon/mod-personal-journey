@@ -115,16 +115,22 @@ local function Speak(text)
   if not (CV and CV.preview and CV.voiceFor and text and text:find("%a")) then return end
   local name = UnitName("npc")
   if not name then return end
-  local look = looks[name]
-  local sex = look and look.sex or UnitSex("npc")
-  local raw = look and look.race
-  if AFKUnitInfo and UnitGUID("npc") then                 -- CoA64: the giver's people and sex as the client knows them
-    local s, r = AFKUnitInfo(UnitGUID("npc"))
-    if not look and (s == 2 or s == 3) then sex = s end
-    raw = raw or r
+  local look, guid = looks[name], UnitGUID("npc")
+  local race, sex
+  if CV.npcInfo then                                      -- this very giver as the client sees it, then the realm's word
+    race, sex = CV.npcInfo(name, guid, look)
+  else
+    local raw = look and look.race
+    sex = look and look.sex or UnitSex("npc")
+    if AFKUnitInfo and guid then
+      local s, r = AFKUnitInfo(guid)
+      if s == 2 or s == 3 then sex = s end
+      raw = r or raw
+    end
+    race = raw and CV.raceVoice and CV.raceVoice(raw) or nil
   end
-  local race = raw and CV.raceVoice and CV.raceVoice(raw) or nil
   local take, variant = CV.voiceFor(name, race, sex)
+  if CV.heard then CV.heard("quest", name, guid, race, sex, take, variant) end
   if not take then return end
   if speaking and CV.stop then CV.stop() end
   CV.preview(take, variant, text)

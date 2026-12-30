@@ -97,12 +97,15 @@ local function Voice(text, name, guid)
   local CV = CompanionVoice
   if not (CV and CV.preview and CV.voiceFor and text and text:find("%a")) then return end
   local sex, race = 2, nil
-  if guid and AFKUnitInfo then
+  if name and CV.npcInfo then                             -- also when the speaker is out of sight: known by name
+    race, sex = CV.npcInfo(name, guid)
+  elseif guid and AFKUnitInfo then
     local s, r = AFKUnitInfo(guid)
     if s == 2 or s == 3 then sex = s end
-    race = r
+    race = r and CV.raceVoice and CV.raceVoice(r) or nil
   end
-  local take, variant = CV.voiceFor(name or "The Storyteller", race and CV.raceVoice and CV.raceVoice(race) or nil, sex)
+  local take, variant = CV.voiceFor(name or "The Storyteller", race, sex)
+  if CV.heard then CV.heard("saga", name, guid, race, sex, take, variant) end
   if not take then return end
   if CV.stop then CV.stop() end
   CV.preview(take, variant, text)
