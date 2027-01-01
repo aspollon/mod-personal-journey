@@ -38,6 +38,7 @@
 #include "Opcodes.h"
 #include "WorldPacket.h"
 #include "Player.h"
+#include "PoolMgr.h"
 #include "PersonalJourney.h"
 #include "ReputationMgr.h"
 #include "QuestDef.h"
@@ -4414,7 +4415,10 @@ namespace
             {
                 auto b = band.find(data.mapid);
                 CreatureTemplate const* t = b != band.end() ? sObjectMgr->GetCreatureTemplate(data.id) : nullptr;
-                if (t && (t->flags_extra & CREATURE_FLAG_EXTRA_DUNGEON_BOSS) && seen.insert({ data.mapid, data.id }).second)
+                // only who is there on every visit: no rare foe, none of several that take turns, no guest of a holiday
+                if (t && (t->flags_extra & CREATURE_FLAG_EXTRA_DUNGEON_BOSS) && t->rank != CREATURE_ELITE_RARE && t->rank != CREATURE_ELITE_RAREELITE &&
+                    (data.spawnMask & 1) && (data.phaseMask & 1) && !seasonal.contains(spawnId) && !sPoolMgr->IsPartOfAPool<Creature>(spawnId) &&
+                    seen.insert({ data.mapid, data.id }).second)
                     g_bosses.push_back({ data.mapid, data.id, b->second.first, b->second.second });
             }
         }
