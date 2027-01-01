@@ -208,6 +208,8 @@ namespace
 
     std::unordered_map<ObjectGuid::LowType, JPlayer> g_players;       // world thread
     std::unordered_map<uint32, ObjectGuid::LowType> g_shellOwner;     // world thread
+    std::unordered_set<uint32> g_lifelessKind, g_lifelessSpawn;       // who lies dead from the start: entries, spawns
+    bool Lifeless(uint32 spawn, uint32 entry) { return g_lifelessKind.count(entry) || g_lifelessSpawn.count(spawn); }
     std::vector<Spot> g_givers;                                       // every quest giver spawn
     std::vector<Prey> g_prey;                                         // every spawn that may be hunted
     std::unordered_map<uint32, uint32> g_preyCount;                   // entry -> how many spawns it has
@@ -384,13 +386,21 @@ namespace
 
     // ---- what is around --------------------------------------------------------------------------------------
 
+    // Lying dead where it was put (Narm Faulk waits for a paladin's Symbol of Life): alive to the core, dead to the eye,
+    // and no one to talk to.
+    bool LiesDead(Creature const* c)
+    {
+        return c->HasAuraType(SPELL_AURA_FEIGN_DEATH) || c->getStandState() == UNIT_STAND_STATE_DEAD ||
+               c->HasUnitFlag2(UNIT_FLAG2_FEIGN_DEATH) || c->HasDynamicFlag(UNIT_DYNFLAG_DEAD);
+    }
+
     struct GiverCheck
     {
         Player* p; float r;
         bool operator()(Creature* c) const
         {
             // friendly, not just "not hostile": a yellow kobold could not be spoken to, only fought (a Freeborn sees many)
-            return c->IsAlive() && c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) && c->IsFriendlyTo(p) && !c->IsInCombat() &&
+            return c->IsAlive() && !LiesDead(c) && c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) && c->IsFriendlyTo(p) && !c->IsInCombat() &&
                    p->IsWithinDist(c, r);
         }
     };
@@ -402,7 +412,7 @@ namespace
         Player* p; float r;
         bool operator()(Creature* c) const
         {
-            if (!c->IsAlive() || !c->IsFriendlyTo(p) || c->IsInCombat() || c->IsPet() || c->IsSummon() || c->IsTotem() || c->IsTrigger() ||
+            if (!c->IsAlive() || LiesDead(c) || !c->IsFriendlyTo(p) || c->IsInCombat() || c->IsPet() || c->IsSummon() || c->IsTotem() || c->IsTrigger() ||
                 !p->IsWithinDist(c, r))
                 return false;
             CreatureTemplate const* t = c->GetCreatureTemplate();
@@ -3086,6 +3096,23 @@ namespace
 
     void LoadSides(Player* p, JPlayer& jp);
 
+    // A word to carry to someone who lies dead, from before such people were left out: the one who sent it hears it instead.
+    void RescueTalk(JQuest& q)
+    {
+        if (q.type != J_TALK || !g_lifelessKind.count(q.ender) || g_lifelessKind.count(q.giver))
+            return;
+        CreatureTemplate const* dead = sObjectMgr->GetCreatureTemplate(q.ender);
+        CreatureTemplate const* giver = sObjectMgr->GetCreatureTemplate(q.giver);
+        if (!dead || !giver)
+            return;
+        q.objective = dead->Name + " is dead. Return to " + giver->Name + " with the news.";
+        q.progress = "You are back? Did you find " + dead->Name + "?";
+        q.done = "Dead, then. I feared as much. Thank you for bringing me the truth.";
+        q.ender = q.target = q.giver;
+        q.endAt = Origin();
+        const_cast<CreatureTemplate*>(giver)->npcflag |= UNIT_NPC_FLAG_QUESTGIVER;
+    }
+
     void Load(Player* p)
     {
         ObjectGuid::LowType guid = p->GetGUID().GetCounter();
@@ -3137,6 +3164,7 @@ namespace
         if (state == S_ACTIVE && q.shell && mine && p->GetQuestStatus(q.shell) != QUEST_STATUS_NONE)
         {
             jp.state = S_ACTIVE;
+            RescueTalk(q);
             Apply(p, q);
         }
         else
@@ -3931,6 +3959,7 @@ namespace
             auto owner = g_shellOwner.find(q.shell);
             if ((owner == g_shellOwner.end() || owner->second == guid) && p->GetQuestStatus(q.shell) != QUEST_STATUS_NONE)
             {
+                RescueTalk(q);
                 jp.sides.push_back(q);
                 Apply(p, jp.sides.back());
             }
@@ -4361,8 +4390,51 @@ namespace
 
     // ---- start-up data ---------------------------------------------------------------------------------------
 
+    // The same from the tables, for those no one stands near: kinds and spawns that lie dead from the moment they appear
+    // (a death aura or posture of theirs, or a script that casts it), and kinds whose script takes their voice at once.
+    void LoadLifeless()
+    {
+        g_lifelessKind.clear();
+        g_lifelessSpawn.clear();
+        auto feigns = [](uint32 spell)
+        {
+            SpellInfo const* info = spell ? sSpellMgr->GetSpellInfo(spell) : nullptr;
+            return info && info->HasAura(SPELL_AURA_FEIGN_DEATH);
+        };
+        for (bool kind : { true, false })
+        {
+            std::unordered_set<uint32>& set = kind ? g_lifelessKind : g_lifelessSpawn;
+            if (QueryResult r = WorldDatabase.Query("SELECT `{}`, `bytes1`, COALESCE(`auras`, '') FROM `{}` WHERE (`bytes1` & 255) = 7 OR `auras` <> ''",
+                                                    kind ? "entry" : "guid", kind ? "creature_template_addon" : "creature_addon"))
+                do
+                {
+                    Field* f = r->Fetch();
+                    bool dead = (f[1].Get<uint32>() & 255) == UNIT_STAND_STATE_DEAD;
+                    std::istringstream auras(f[2].Get<std::string>());
+                    for (std::string a; !dead && auras >> a;)
+                        dead = feigns(uint32(std::strtoul(a.c_str(), nullptr, 10)));
+                    if (dead)
+                        set.insert(f[0].Get<uint32>());
+                } while (r->NextRow());
+        }
+        // SmartAI: 25 reset, 11 respawn, 37 start, 61 linked to one of these; 11 casts a spell, 81 sets the npc flags
+        if (QueryResult r = WorldDatabase.Query("SELECT `entryorguid`, `event_type`, `action_type`, `action_param1` FROM `smart_scripts` "
+                                                "WHERE `source_type` = 0 AND `target_type` = 1 AND ((`action_type` = 11 AND `event_type` IN (11, 25, 37, 61)) "
+                                                "OR (`action_type` = 81 AND `action_param1` = 0 AND `event_type` IN (11, 25, 37)))"))
+            do
+            {
+                Field* f = r->Fetch();
+                int64 who = f[0].Get<int32>();
+                if (f[2].Get<uint32>() == 81 || feigns(f[3].Get<uint32>()))
+                    (who > 0 ? g_lifelessKind : g_lifelessSpawn).insert(uint32(who > 0 ? who : -who));
+            } while (r->NextRow());
+        LOG_INFO("server.loading", ">> Personal Journey: {} kinds and {} spawns lie dead or never speak; no one is sent to them.",
+                 g_lifelessKind.size(), g_lifelessSpawn.size());
+    }
+
     void LoadWorldData()
     {
+        LoadLifeless();
         // spawns that only stand during a world event (Scourge Invasion, Hallow's End...): mostly not there to be found
         std::unordered_set<uint32> seasonal;
         if (QueryResult r = WorldDatabase.Query("SELECT `guid` FROM `game_event_creature` WHERE `eventEntry` > 0"))
@@ -4381,7 +4453,7 @@ namespace
         {
             CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(data.id);
             if (t && (t->npcflag & UNIT_NPC_FLAG_QUESTGIVER) && !(t->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER) &&
-                !seasonal.contains(spawnId))
+                !seasonal.contains(spawnId) && !Lifeless(spawnId, data.id))
                 g_givers.push_back({ data.mapid, data.posX, data.posY, data.posZ, data.id, 0 });
         }
         {
@@ -4396,7 +4468,7 @@ namespace
             {
                 CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(data.id);
                 if (t && (t->npcflag & UNIT_NPC_FLAG_QUESTGIVER) && !(t->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER) &&
-                    !seasonal.contains(spawnId) && i < g_givers.size())
+                    !seasonal.contains(spawnId) && !Lifeless(spawnId, data.id) && i < g_givers.size())
                     g_givers[i++].zone = zoneOf[spawnId];
             }
         }
@@ -4433,7 +4505,7 @@ namespace
                 (t->rank != CREATURE_ELITE_NORMAL && t->rank != CREATURE_ELITE_ELITE))
                 continue;
             MapEntry const* m = sMapStore.LookupEntry(data.mapid);
-            if (!m || m->Instanceable() || seasonal.contains(spawnId))
+            if (!m || m->Instanceable() || seasonal.contains(spawnId) || Lifeless(spawnId, data.id))
                 continue;
             ++g_preyCount[data.id];
             g_prey.push_back({ data.mapid, data.posX, data.posY, data.posZ, data.id, t->minlevel, t->maxlevel,
