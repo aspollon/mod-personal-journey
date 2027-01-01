@@ -1847,6 +1847,16 @@ namespace
         if (CreatureDisplayInfoEntry const* d = sCreatureDisplayInfoStore.LookupEntry(display))
             if (CreatureDisplayInfoExtraEntry const* x = sCreatureDisplayInfoExtraStore.LookupEntry(d->ExtendedDisplayInfoID))
                 race = x->DisplayRaceID;
+        // CoA's own townsfolk wear a player's model and get their looks from the realm: the model says whose it is
+        if (!race)
+            for (ChrRacesEntry const* r : sChrRacesStore)
+                if (r->RaceID && (r->model_m == display || r->model_f == display))
+                {
+                    race = r->RaceID;
+                    if (r->model_m != r->model_f)
+                        gender = r->model_f == display ? GENDER_FEMALE : GENDER_MALE;
+                    break;
+                }
         Whisper(p, "PJ\tVOICE\t" + t->Name + "\t" + (race < std::size(tokens) ? tokens[race] : "") + "\t" +
                    (gender == GENDER_FEMALE ? "3" : "2"));
     }
@@ -2022,6 +2032,8 @@ namespace
         std::string climaxTitle;       // the current act's climax, once written
         std::string question, optA, optB, factionA, factionB;   // a choice waiting for the hero
         bool planning = false, deciding = false;
+        std::string choicePrompt;      // kept for one more try, should the choice only repeat an earlier one
+        bool choiceRetried = false;
         bool midAsked = false;         // one choice inside an act at most (not kept over a restart)
         time_t retryAt = 0, remindAt = 0;
         uint32 fails = 0;
@@ -2118,6 +2130,41 @@ namespace
         for (std::string l; std::getline(lines, l);)
             if (size_t e = l.find(" - chose: "); e != std::string::npos && Bare(l.substr(0, e)) == want)
                 return true;
+        return false;
+    }
+
+    // The same dilemma in other words: two or more of its words already stood in one of the last choices ("surrender the
+    // relics" came up four times in two evenings, whatever the prompt said).
+    bool SameDilemma(Saga const& s, std::string const& a, std::string const& b)
+    {
+        auto stems = [](std::string const& t)
+        {
+            std::set<std::string> out;
+            std::string w;
+            for (char c : Lower(t) + " ")
+                if (std::isalpha(static_cast<unsigned char>(c)))
+                    w += c;
+                else
+                {
+                    if (w.size() >= 5 && w != "their" && w != "these" && w != "those" && w != "chose" && w != "before" && w != "after" &&
+                        w != "about" && w != "against" && w != "within" && w != "where" && w != "which" && w != "other")
+                        out.insert(w.substr(0, 6));
+                    w.clear();
+                }
+            return out;
+        };
+        std::set<std::string> const now = stems(a + " " + b);
+        std::vector<std::string> lines;
+        std::istringstream in(s.decisions);
+        for (std::string l; std::getline(in, l);)
+            if (size_t at = l.find(" - chose: "); at != std::string::npos)
+                lines.push_back(l.substr(at + 10));
+        for (size_t i = lines.size() > 4 ? lines.size() - 4 : 0; i < lines.size(); ++i)
+        {
+            std::set<std::string> const then = stems(lines[i]);
+            if (std::count_if(now.begin(), now.end(), [&](std::string const& w) { return then.count(w) != 0; }) >= 2)
+                return true;
+        }
         return false;
     }
 
@@ -2633,7 +2680,9 @@ namespace
           << s.title << "\": " << s.thread << "\n";
         if (!s.decisions.empty())
             o << "Choices the hero made before: " << Tail(s.decisions, 600) << "\n"
-                 "This choice must be new in kind: no dilemma like one of those above, in another dress.\n";
+                 "Those are settled for good. This choice must be new in kind: no dilemma like one of those above, in another"
+                 " dress, and not about the same object again (who shall have it, keep it or give it up); rather whom to trust,"
+                 " help, spare, warn or follow, or what to risk.\n";
         std::string area = AreaName(p->GetAreaId()), zone = AreaName(p->GetZoneId());
         o << "Where the hero stands now: " << (area.empty() || area == zone ? zone : area + " in " + zone) << ".\n";
         if (mid)
@@ -2667,6 +2716,8 @@ namespace
              " Exiles, Orgrimmar, Thunder Bluff, Undercity, Darkspear Trolls, Argent Dawn, Cenarion Circle, Bloodsail Buccaneers,"
              " Ravenholdt ...), or empty. One JSON object.";
         s.deciding = true;
+        s.choicePrompt = o.str();
+        s.choiceRetried = false;
         // the window names where the choice comes from (Chris, 25 Dec 2026: news, an act's end, a consequence)
         s.from = mid ? (teller.empty() ? std::string("News, as you hand in your task") : "News from " + teller)
                      : "The end of Act " + std::to_string(std::max<uint32>(1, s.actNo - 1)) + ": " + done.title;   // already counted on
@@ -2784,7 +2835,25 @@ namespace
                 s.optB = JsonField(text, "option_b");
                 s.factionA = JsonField(text, "faction_a");
                 s.factionB = JsonField(text, "faction_b");
-                if (!d.ok || s.question.size() < 10 || s.optA.empty() || s.optB.empty() || AskedBefore(s, AskOf(s.question)))
+                bool const again = d.ok && !s.optA.empty() && !s.optB.empty() && SameDilemma(s, s.optA, s.optB);
+                if (again && !s.choiceRetried && !s.choicePrompt.empty())
+                {
+                    s.choiceRetried = true;
+                    ObjectGuid::LowType guid = d.guid;
+                    std::string const prompt = s.choicePrompt + "\nYour first idea was: \"" + s.optA + "\" or \"" + s.optB + "\". That repeats"
+                        " an earlier choice. Think of another matter altogether, with none of those things in it.";
+                    if (CoaChatBridge::GenerateJson(prompt, 1400, ChoiceSchema, [guid](bool ok, std::string const& t)
+                        {
+                            std::lock_guard<std::mutex> lock(g_sagaLock);
+                            g_sagaDone.push_back({ guid, true, ok, t });
+                        }))
+                    {
+                        s.deciding = true;
+                        s.question.clear(); s.optA.clear(); s.optB.clear(); s.factionA.clear(); s.factionB.clear();
+                        continue;
+                    }
+                }
+                if (!d.ok || again || s.question.size() < 10 || s.optA.empty() || s.optB.empty() || AskedBefore(s, AskOf(s.question)))
                 {
                     s.question.clear();   // no choice this time: the story simply goes on
                     PlanSaga(p, s);
@@ -2887,11 +2956,12 @@ namespace
         if (!s.actLen)   // no fixed pattern: each act is a little longer or shorter
             s.actLen = std::max<uint32>(2, g_sc.actTasks - 1 + Rand(0, 3));
         uint32 n = s.written, left = s.actLen > n ? s.actLen - n : 0;
+        uint32 const need = s.actLen >= 4 ? 2 : 1;   // stations walked before the climax: with one alone it came out of nowhere
         if (left <= 1)
-            return s.mains ? 3 : 1;   // the climax, once the act has been carried forward at least once
-        if (!s.mains && left == 2)
+            return s.mains >= need ? 3 : 1;
+        if (s.mains < need && left <= 1 + need - s.mains)
             return 1;
-        return Rand(1, 100) <= 40 ? 1 : 2;   // errands come as they come: sometimes three before the story moves on
+        return Rand(1, 100) <= 45 ? 1 : 2;   // errands come as they come: sometimes three before the story moves on
     }
 
     std::string SagaSection(Player* p, uint8 role)
@@ -2903,6 +2973,8 @@ namespace
             return "";
         Act const& a = s.acts.front();
         std::ostringstream o;
+        if (role != 3)
+            o << "The task's title is its own: never the act's name, nor one of an earlier task.\n";
         o << "The hero's saga: \"" << s.title << "\". " << s.thread << "\n";
         if (!s.villain.empty())
             o << "Behind it: " << s.villain << ". At stake: " << s.stakes << "\n";
@@ -3171,6 +3243,21 @@ namespace
             jp.q = JQuest();
         LoadSides(p, jp);
         jp.nextTry = GameTime::GetGameTime().count() + 5;
+    }
+
+    // Is this the act's own name (kept for its climax), or that of one of the last tasks? Four in a row were called
+    // "Stolen Tomes" like their act, and what came of each is kept by its title.
+    bool TitleTaken(Player* p, JPlayer const& jp, std::string const& title)
+    {
+        std::string const want = Bare(title);
+        if (g_sc.on && jp.pRole != 3 && !jp.pNoSaga)
+            if (auto it = g_sagas.find(p->GetGUID().GetCounter()); it != g_sagas.end() && !it->second.acts.empty() &&
+                Bare(it->second.acts.front().title) == want)
+                return true;
+        for (std::string const& l : jp.story)   // "title (for X in Y) ..."
+            if (Bare(l.substr(0, l.find(" (for "))) == want)
+                return true;
+        return false;
     }
 
     // ---- making a quest --------------------------------------------------------------------------------------
@@ -3546,6 +3633,15 @@ namespace
         q.endAt = q.type == J_TALK ? OriginAt(c.faraway ? c.map : jp.pAt.map, c.x, c.y, c.z) : jp.pAt;
         if (q.title.size() > 60)
             q.title.resize(60);
+        if (!q.title.empty() && !jp.pMixed && TitleTaken(p, jp, q.title))
+        {
+            std::string const who = c.name.substr(0, std::min(c.name.find(" <"), c.name.find(", ")));
+            std::string const where = c.where.substr(0, c.where.find(", "));
+            q.title = q.type == J_TALK ? "Word for " + who : q.type == J_KILL || q.type == J_BOUNTY ? "Trouble near " + where :
+                      q.type == J_EXPLORE ? "Eyes on " + who : q.type == J_COLLECT ? who + " Wanted" : q.type == J_DUNGEON ? "The End of " + who : q.title;
+            if (q.title.size() > 60)
+                q.title.resize(60);
+        }
         if (jp.pMixed && q.title.empty())
         {
             std::string names = jp.pChoices[0].name + (jp.pChoices.size() > 2 ? ", " + jp.pChoices[1].name + " and " +
@@ -3606,8 +3702,9 @@ namespace
         std::vector<Choice> kinds[J_TYPES] = { VisitChoices(p, gt->Entry), prey, GatherChoices(prey),
                                                p->GetLevel() >= g_cfg.bountyMinLevel ? HuntChoices(p, true) : std::vector<Choice>(),
                                                ExploreChoices(p), DungeonChoices(p), PvpChoices(p) };
-        // inside a city the way out often fails the path check: after a message, look again without it
-        if (jp.lastType == J_TALK && kinds[J_KILL].empty() && kinds[J_COLLECT].empty() && kinds[J_EXPLORE].empty())
+        // inside a city or a mine the way out often fails the path check, and only messages to carry were left: look again
+        // without it
+        if (kinds[J_KILL].empty() && kinds[J_COLLECT].empty() && kinds[J_EXPLORE].empty())
         {
             kinds[J_KILL] = HuntChoices(p, false, true);
             kinds[J_COLLECT] = GatherChoices(kinds[J_KILL]);
