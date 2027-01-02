@@ -17,6 +17,11 @@
 #endif
 #include "Chat.h"
 #include "CombatAI.h"
+#include "Mail.h"
+#include "GameEventMgr.h"
+#include "Weather.h"
+#include "WorldState.h"
+#include "SagaWeapon.h"
 #include "CoaChatBridge.h"
 #include "CommandScript.h"
 #include "Config.h"
@@ -47,6 +52,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <shared_mutex>
+#include <map>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -95,6 +103,7 @@ namespace
         uint32 declineSeconds = 60;
         uint32 offerSeconds = 900;
         uint32 maxSides = 2;            // favours asked in talks, beside the saga's task
+        uint32 sideChance = 12, sideMinutes = 15;   // percent a minute, and minutes between, that someone near asks one unasked
         uint32 craftChance = 15;        // percent of errands that ask the hero to make something of their own trade
         bool textLog = true;            // every text the model writes goes to PersonalJourney_texts.log as well
         uint32 moneyPerLevel = 40;
@@ -107,6 +116,19 @@ namespace
         uint32 choiceOdds[4] = { 35, 30, 25, 10 };                       // one, two, three or four to choose from
     } g_cfg;
 
+    // Foes the module itself sets out for a task (PersonalStage.inc): a band, or a villain with a few of his own.
+    struct Placed
+    {
+        uint8 kind = 0;                // 0 none, 1 a band to thin, 2 a villain
+        uint16 map = 0;
+        float x = 0, y = 0, z = 0;
+        std::vector<uint32> foes;
+        uint32 boss = 0, size = 1;     // 1 a hard foe for one, 5 for a group, 10 for a great company
+        bool flees = false;            // he gets away at the last moment
+        std::string name;
+        uint32 helper = 0;             // who comes to help the hero, if anyone owes him
+    };
+
     // A quest giver, a creature to hunt, an item to gather or a person to visit: what the model may pick from.
     struct Choice
     {
@@ -118,6 +140,7 @@ namespace
         uint16 map = 0;            // visiting far away: the person's map (another continent, perhaps)
         bool faraway = false;          // a journey into another land
         std::string lives;             // exploring: the creatures that really live at the spot
+        Placed set;                    // foes set out for it
     };
 
     // Where a task being planned starts: the hero, or the person he will hand in the task he holds to.
@@ -140,6 +163,7 @@ namespace
         bool side = false;           // a favour asked in a talk: beside the saga, never part of it
         bool taken = false;          // a favour: accepted (an offer not taken lapses)
         time_t offeredAt = 0;
+        Placed set;                  // foes the module sets out for it
     };
 
     struct JPlayer
@@ -188,6 +212,8 @@ namespace
         std::vector<JQuest> sides;      // favours on offer or in hand
         std::map<uint32, std::shared_ptr<JPlayer>> sidesWritten;   // favours being written, by generation (high bit set)
         uint32 sideSerial = 0;
+        time_t nextSide = 0;            // when someone near may ask a favour of their own accord
+        std::deque<uint8> lastTypes;    // kinds of the last tasks: the saga is no postal round
         time_t takePrepAt = 0;          // handed in: the prepared task is offered on the next tick          // answers in a row that could not be used: the wait grows
         bool prepReady = false, prepOk = false;
         std::string prepText;
@@ -267,6 +293,7 @@ namespace
             ZoneOrSort = j.side ? -int32(QUEST_SORT_REPUTATION) : -int32(QUEST_SORT_EPIC);
             RewardMoney = money;
             RewardMoneyDifficulty = 0;
+            SuggestedPlayers = j.set.size >= 5 ? j.set.size : 0;   // shown in the log: who goes alone knows what he does
         }
     };
 
@@ -376,10 +403,10 @@ namespace
     uint32 Weight(Role r, uint8 type)
     {
         static uint32 const w[4][J_TYPES] = {
-            { 3, 3, 4, 1, 3, 1, 0 },   // villager: talk, kill, collect, bounty, explore, dungeon, battleground
-            { 2, 6, 1, 3, 3, 2, 2 },   // guard
-            { 2, 4, 3, 2, 2, 2, 1 },   // trainer
-            { 3, 2, 5, 0, 2, 1, 0 },   // merchant
+            { 2, 4, 4, 1, 3, 1, 1 },   // villager: talk, kill, collect, bounty, explore, dungeon, battleground
+            { 1, 6, 1, 3, 3, 2, 3 },   // guard
+            { 1, 4, 3, 2, 2, 2, 2 },   // trainer
+            { 2, 3, 5, 1, 2, 1, 1 },   // merchant
         };
         return w[r][type];
     }
@@ -534,6 +561,8 @@ namespace
         }
         return theirs->IsFriendlyTo(*mine);
     }
+
+#include "PersonalPlot.inc"
 
     // Text the model wrote after losing the thread (seen: "nailsnailsy same as the które which we've shared same as the
     // rest of thes"): letters of another alphabet, a three-word run said over and over, or no end to the last sentence.
@@ -1147,6 +1176,8 @@ namespace
             {
                 std::string kind = KindOf(choices[i].entry);
                 if (!kind.empty()) s << " (" << kind << ")";
+                if (!choices[i].lives.empty()) s << " - " << choices[i].lives;
+                if (choices[i].set.flees) s << "; this one will get away wounded at the end: do not write of a death";
             }
             if (type == J_TALK || type == J_KILL || type == J_BOUNTY) s << (type == J_TALK ? " in " : " near ") << choices[i].where;
             if (type == J_EXPLORE) s << (choices[i].lives.empty() ? " - open land, no creatures to speak of"
@@ -1615,6 +1646,8 @@ namespace
         }
     }
 
+    uint32 RepFaction(uint32 entry);
+
     void BuildZonePoi(Player* p, JQuest& j)
     {
         j.poi.clear();
@@ -1626,6 +1659,20 @@ namespace
                 AreaOf(g_givers, j.ender, j.endAt.map, j.endAt.x, j.endAt.y, 1.0f, 15.0f, -1, 1, 0, j.poi);
             else
                 AreaOf(g_givers, j.ender, map, x, y, 1.0f, 15.0f, -1, 1, 0, j.poi);
+            return;
+        }
+        if (j.set.kind)   // foes set out for it: where they stand
+        {
+            auto wma = g_mapArea.find(sMapMgr->GetZoneId(PHASEMASK_NORMAL, j.set.map, j.set.x, j.set.y, j.set.z));
+            if (wma != g_mapArea.end())
+            {
+                QuestPOI poi(0, 0, j.set.map, wma->second, 0, 0, 3);
+                float const r = j.set.kind == 2 ? 30.0f : 45.0f;
+                poi.points = { { int32(j.set.x - r), int32(j.set.y - r) }, { int32(j.set.x + r), int32(j.set.y - r) },
+                               { int32(j.set.x + r), int32(j.set.y + r) }, { int32(j.set.x - r), int32(j.set.y + r) } };
+                j.poi.push_back(poi);
+            }
+            AreaOf(g_givers, j.giver, map, x, y, 1.0f, 15.0f, -1, 1, 1, j.poi);
             return;
         }
         if (j.type == J_DUNGEON || j.type == J_PVP)   // another map: only the turn-in is drawn
@@ -1665,6 +1712,17 @@ namespace
                 if (d < bestD) { bestD = d; entry = s.entry; }
             }
         }
+        if (j.type == J_BOUNTY && PeopleOf(RepFaction(entry)))   // the head of a people, in their own hall
+            if (Spot const* at = LeaderSpot(entry))
+                if (auto wma = g_mapArea.find(at->zone); wma != g_mapArea.end())
+                {
+                    QuestPOI poi(0, 0, at->map, wma->second, 0, 0, 3);
+                    poi.points = { { int32(at->x - 30), int32(at->y - 30) }, { int32(at->x + 30), int32(at->y - 30) }, { int32(at->x + 30), int32(at->y + 30) },
+                                   { int32(at->x - 30), int32(at->y + 30) } };
+                    j.poi.push_back(poi);
+                    AreaOf(g_givers, j.giver, map, x, y, 1.0f, 15.0f, -1, 1, 1, j.poi);
+                    return;
+                }
         // objective 0 is the first creature slot, 4 the first item slot
         AreaOf(g_prey, entry, map, x, y, 250.0f, 25.0f, j.type == J_COLLECT ? 4 : 0, 3, 0, j.poi);
         if (j.target2)
@@ -1897,6 +1955,9 @@ namespace
         }
     }
 
+    void StageOpen(Player* p, JQuest const& q);
+    void StageClose(uint32 shell);
+
     // Writes the character's quest into his shell and tells his client. World thread.
     void Apply(Player* p, JQuest& j)
     {
@@ -1927,6 +1988,8 @@ namespace
         {
             if (j.type == J_PVP)
                 m->ObjectiveText[0] = "Enemy players defeated on a battleground";
+            if (j.set.kind)
+                m->ObjectiveText[0] = (j.set.name.empty() ? std::string("Foes") : j.set.name) + (j.set.flees ? " driven off" : " slain");
             m->RequiredNpcOrGo[0] = int32(j.target);
             m->RequiredNpcOrGoCount[0] = j.count;
             m->RequiredNpcOrGo[1] = int32(j.target2);
@@ -1945,6 +2008,7 @@ namespace
             m->RequiredNpcOrGoCount[0] = 1;
             m->ObjectiveText[0] = j.objective.size() > 60 ? j.objective.substr(0, 60) : j.objective;
         }
+        StageOpen(p, j);
         g_shellOwner[j.shell] = p->GetGUID().GetCounter();
         Lent& l = g_lent[j.shell];
         l.giver = j.giver; l.ender = j.ender; l.poi = j.poi;
@@ -1970,6 +2034,7 @@ namespace
             return;
         Relate(it->second.giver, it->second.ender, shell, false);
         g_lent.erase(it);
+        StageClose(shell);
     }
 
     void SagaUnwritten(ObjectGuid::LowType owner, std::string const& title);
@@ -2008,7 +2073,10 @@ namespace
         return s;
     }
 
-    void EventRevenge(Player* p, std::string const& chose);
+    void ClearSky(uint32 zone);
+    void Follow(Player* p, std::string const& what, uint32 spurned, std::string const& chose);
+    bool ArcMayBegin(Player* p, uint32 villain);
+    extern char const* const SkyWords;
 
     // ---- the saga: one story that never ends -----------------------------------------------------------------
     // The model keeps a plan of the next few acts (title, goal, foe, where), never the whole road: when acts run low it
@@ -2016,7 +2084,7 @@ namespace
     // next one begins from it. An act is a handful of tasks: main ones that carry it, small local ones between, and a
     // climax. After a climax the hero makes a choice with consequences; the story goes on from that choice.
 
-    struct Act { std::string title, goal, foe, where, steps; uint32 zone = 0; std::string start; };   // steps: " > " between; start: how things stand when it begins
+    struct Act { std::string title, goal, foe, where, steps; uint32 zone = 0; std::string start, mood; };   // mood: the sky while it goes on; steps: " > " between; start: how things stand when it begins
     struct Saga
     {
         uint32 no = 0;                 // 0: none planned yet
@@ -2037,27 +2105,35 @@ namespace
         bool midAsked = false;         // one choice inside an act at most (not kept over a restart)
         time_t retryAt = 0, remindAt = 0;
         uint32 fails = 0;
+        Plot plot;                     // the bones the server gives it (character_personal_journey_plot)
+        std::string wname, wline, wpower;   // a weapon's saga: its name, what is told of it, what it wakes to
+        uint32 weapon = 0;             // ... and its entry as it is now
     };
     std::unordered_map<ObjectGuid::LowType, Saga> g_sagas;   // world thread
-    struct SagaDone { ObjectGuid::LowType guid; bool decision; bool ok; std::string text; };
+    struct SagaDone { ObjectGuid::LowType guid; uint8 what; bool ok; std::string text; };   // what: 0 a plan, 1 a choice, 2 the hero's own words
     std::mutex g_sagaLock;
     std::vector<SagaDone> g_sagaDone;
 
-    struct SagaCfg { bool on = true; uint32 acts = 6, actTasks = 5; bool decisions = true; int32 decisionRep = 250; uint32 midChance = 15; } g_sc;
+    struct SagaCfg { bool on = true; uint32 acts = 6, actTasks = 5; bool decisions = true; int32 decisionRep = 250; uint32 midChance = 15; uint32 weight = 600; bool journeys = true; } g_sc;
+
+    uint32 SagaLen(Saga const& s) { return s.plot.len ? s.plot.len : g_sc.acts; }
 
     std::string const PlanSchema = R"({"type":"object","properties":{"saga_title":{"type":"string"},"thread":{"type":"string"},)"
         R"("villain":{"type":"string"},"stakes":{"type":"string"},"ally":{"type":"string"},"loose_end":{"type":"string"},)"
         R"("act1_title":{"type":"string"},"act1_goal":{"type":"string"},"act1_foe":{"type":"string"},"act1_where":{"type":"string"},)"
-        R"("act1_steps":{"type":"string"},"act1_situation":{"type":"string"},)"
+        R"("villain_pick":{"type":"integer"},"villain_letter":{"type":"string"},"weapon_name":{"type":"string"},"weapon_line":{"type":"string"},"weapon_power":{"type":"string"},)"
+        R"("act1_steps":{"type":"string"},"act1_situation":{"type":"string"},"act1_sky":{"type":"string"},)"
         R"("act2_title":{"type":"string"},"act2_goal":{"type":"string"},"act2_foe":{"type":"string"},"act2_where":{"type":"string"},)"
-        R"("act2_steps":{"type":"string"},"act2_situation":{"type":"string"},)"
+        R"("act2_steps":{"type":"string"},"act2_situation":{"type":"string"},"act2_sky":{"type":"string"},)"
         R"("act3_title":{"type":"string"},"act3_goal":{"type":"string"},"act3_foe":{"type":"string"},"act3_where":{"type":"string"},)"
-        R"("act3_steps":{"type":"string"},"act3_situation":{"type":"string"}},)"
+        R"("act3_steps":{"type":"string"},"act3_situation":{"type":"string"},"act3_sky":{"type":"string"}},)"
         R"("required":["saga_title","thread","act1_title","act1_goal","act1_foe","act1_where","act1_steps","act1_situation"]})";
     std::string const ChoiceSchema = R"({"type":"object","properties":{"scene":{"type":"string"},"question":{"type":"string"},)"
         R"("option_a":{"type":"string"},"option_b":{"type":"string"},"faction_a":{"type":"string"},"faction_b":{"type":"string"},)"
-        R"("follows":{"type":"string"}},)"
-        R"("required":["scene","question","option_a","option_b"]})";
+        R"("follows":{"type":"string"},"consequence_a":{"type":"string"},"consequence_b":{"type":"string"},"spurned_letter":{"type":"string"}},)"
+        R"("required":["scene","question","option_a","option_b","consequence_a","consequence_b"]})";
+    std::string const AnswerSchema = R"({"type":"object","properties":{"deed":{"type":"string"},"reply":{"type":"string"},"closer_to":{"type":"integer"},)"
+        R"("faction_up":{"type":"string"},"faction_down":{"type":"string"},"consequence":{"type":"string"}},"required":["deed","reply","closer_to","consequence"]})";
 
     // a choice is kept as "scene\n\nquestion" (one column): the question alone is its last paragraph
     std::string AskOf(std::string const& kept)
@@ -2172,9 +2248,12 @@ namespace
     {
         std::string acts;
         for (Act const& a : s.acts)
-            acts += a.title + "\t" + a.goal + "\t" + a.foe + "\t" + a.where + "\t" + a.steps + "\t" + std::to_string(a.zone) + "\t" + a.start + "\n";
+            acts += a.title + "\t" + a.goal + "\t" + a.foe + "\t" + a.where + "\t" + a.steps + "\t" + std::to_string(a.zone) + "\t" + a.start + "\t" + a.mood + "\n";
         CharacterDatabase.Execute("REPLACE INTO `character_personal_journey_story` (`guid`, `villain`, `stakes`, `situation`, `cast`, `threads`) "
             "VALUES ({}, '{}', '{}', '{}', '{}', '{}')", guid, Esc(s.villain), Esc(s.stakes), Esc(s.situation), Esc(s.cast), Esc(s.threads));
+        CharacterDatabase.Execute("REPLACE INTO `character_personal_journey_plot` (`guid`, `data`) VALUES ({}, '{}')", guid,
+                                  Esc(PlotText(s.plot) + "wname\t" + s.wname + "\nwline\t" + s.wline + "\nwpower\t" + s.wpower + "\nweapon\t" +
+                                      std::to_string(s.weapon) + "\n"));
         CharacterDatabase.Execute("REPLACE INTO `character_personal_journey_saga` (`guid`, `saga_no`, `title`, `thread`, `past`, `decisions`, "
             "`acts`, `act_no`, `written`, `climax`, `question`, `option_a`, `option_b`, `faction_a`, `faction_b`, `act_len`, `mains`) VALUES "
             "({}, {}, '{}', '{}', '{}', '{}', '{}', {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', {}, {})", guid, s.no, Esc(s.title), Esc(s.thread),
@@ -2204,7 +2283,8 @@ namespace
                     part.push_back(c);
                 if (part.size() >= 4)
                     s.acts.push_back({ part[0], part[1], part[2], part[3], part.size() >= 5 ? part[4] : "",
-                                       part.size() >= 6 ? uint32(std::atoi(part[5].c_str())) : 0u, part.size() >= 7 ? part[6] : "" });
+                                       part.size() >= 6 ? uint32(std::atoi(part[5].c_str())) : 0u, part.size() >= 7 ? part[6] : "",
+                                       part.size() >= 8 ? part[7] : "" });
             }
             s.actNo = std::max<uint32>(1, f[6].Get<uint32>());
             s.written = f[7].Get<uint32>();
@@ -2216,6 +2296,18 @@ namespace
             s.factionB = f[13].Get<std::string>();
             s.actLen = f[14].Get<uint32>();
             s.mains = f[15].Get<uint32>();
+        }
+        if (QueryResult r = CharacterDatabase.Query("SELECT `data` FROM `character_personal_journey_plot` WHERE `guid` = {}", guid))
+        {
+            std::string const data = r->Fetch()[0].Get<std::string>();
+            s.plot = PlotFrom(data);
+            std::istringstream in(data);
+            for (std::string l; std::getline(in, l);)
+                for (auto const& [key, to] : std::initializer_list<std::pair<char const*, std::string*>>{ { "wname\t", &s.wname }, { "wline\t", &s.wline }, { "wpower\t", &s.wpower } })
+                    if (l.rfind(key, 0) == 0)
+                        *to = l.substr(std::strlen(key));
+            if (size_t at = data.find("\nweapon\t"); at != std::string::npos)
+                s.weapon = uint32(std::atoi(data.c_str() + at + 8));
         }
         // plans from before acts were checked could hold the acts already told once more: those not begun yet go
         for (size_t i = s.acts.size(); i-- > 0;)
@@ -2526,7 +2618,7 @@ namespace
             case 0: return "nobody yet - a newcomer no one has heard of. Only common folk (a farmer, a smith, a cook, a plain"
                            " guard) would ask such a one for help, and only for small matters of their own place. " + here;
             case 1: return "known in a few places. A sergeant, a merchant, a village elder may turn to the hero; matters may"
-                           " reach across a land. " + here;
+                           " reach across a land, and for the right reason even a leader may call on someone like them. " + here;
             case 2: return "known across the land. Officers, scholars and nobles seek the hero out; plots, cults and old foes"
                            " are fitting. " + here;
             default: return "a legend. Leaders and kings may call on the hero. " + here;
@@ -2536,6 +2628,13 @@ namespace
     // The lands the hero is strong enough for (World Journey's floors), nearest first, each with what the lore says of it.
     std::vector<uint32> FitZones(Player* p, size_t most)
     {
+        // asked many times while a saga is planned, and a long look at the whole world each time: kept for a while
+        struct Kept { time_t at = 0; uint8 level = 0; uint32 zone = 0; std::vector<uint32> all; };
+        static std::unordered_map<ObjectGuid::LowType, Kept> kept;
+        Kept& k = kept[p->GetGUID().GetCounter()];
+        time_t const now = GameTime::GetGameTime().count();
+        if (!k.all.empty() && now - k.at < 1800 && k.level == p->GetLevel() && k.zone == p->GetZoneId())
+            return std::vector<uint32>(k.all.begin(), k.all.begin() + std::min(most, k.all.size()));
         std::unordered_map<uint32, float> best;
         for (Spot const& sp : g_givers)
         {
@@ -2555,10 +2654,16 @@ namespace
         std::sort(order.begin(), order.end());
         std::vector<uint32> out;
         for (auto const& o : order)
-            if (out.size() < most && !AreaName(o.second).empty())
+            if (!AreaName(o.second).empty())
                 out.push_back(o.second);
+        k = Kept{ now, p->GetLevel(), p->GetZoneId(), out };
+        if (out.size() > most)
+            out.resize(most);
         return out;
     }
+
+    uint32 jpGiverEntry = 0;   // who asks, while a saga task's foes are chosen
+    std::unordered_map<ObjectGuid::LowType, std::vector<uint32>> g_villainPick;   // the villains a plan may choose from
 
     std::string FitLands(Player* p)
     {
@@ -2583,15 +2688,174 @@ namespace
         return 0;
     }
 
+    // What kind of saga begins: by chance, by what the hero has done and how the peoples stand to them - never the same
+    // kind twice running (but for the plain hunt, and that seldom).
+    void ChooseForm(Player* p, Saga& s, std::vector<uint32> const& fit)
+    {
+        Plot& t = s.plot;
+        uint32 const last = t.lastForm;
+        std::string const used = t.used;
+        uint32 const power = t.power;
+        std::string const deeds = t.deeds, seen = t.seen;
+        bool const helped = t.helped;
+        time_t const hunters = t.hunters;
+        t = Plot();
+        t.hunters = hunters;
+        t.used = used; t.power = power; t.deeds = deeds; t.seen = seen; t.helped = helped; t.lastForm = last;
+        s.wname.clear(); s.wline.clear(); s.wpower.clear();
+        s.weapon = 0;
+        bool const free = IsFreeborn(p);
+        uint32 const lvl = p->GetLevel();
+        auto fits = [&](uint32 z) { return std::find(fit.begin(), fit.end(), z) != fit.end(); };
+        struct Way { uint32 w; uint8 form; uint32 faction = 0, from = 0, to = 0; std::vector<uint32> route; };
+        std::vector<Way> ways;
+        ways.push_back({ last == P_HUNT ? 15u : 40u, P_HUNT });
+        // a people the story turns on: the one the hero has fallen out with, the one whose mind is changing, or one close by
+        {
+            std::map<uint32, int32> before;
+            std::istringstream in(seen);
+            for (std::string v; std::getline(in, v, ',');)
+                if (size_t c = v.find(':'); c != std::string::npos)
+                    before[uint32(std::atoi(v.c_str()))] = std::atoi(v.c_str() + c + 1);
+            uint32 best = 0, weight = 0;
+            for (People const& e : g_peoples)
+            {
+                FactionEntry const* f = sFactionStore.LookupEntry(e.faction);
+                if (!f || (!free && e.horde != (p->GetTeamId() == TEAM_HORDE)) || std::none_of(e.lands.begin(), e.lands.end(), fits))
+                    continue;
+                int32 const now = p->GetReputationMgr().GetReputation(f);
+                ReputationRank const rank = p->GetReputationRank(e.faction);
+                uint32 w = 10 + Rand(0, 12);
+                if (rank < REP_NEUTRAL) w += 70;
+                if (auto b = before.find(e.faction); b != before.end() && std::abs(now - b->second) >= 1200) w += 40;
+                if (rank >= REP_REVERED) w += 20;
+                if (std::find(e.lands.begin(), e.lands.end(), p->GetZoneId()) != e.lands.end()) w += 15;
+                if (w > weight) { weight = w; best = e.faction; }
+            }
+            if (best && last != P_PEOPLE)
+                ways.push_back({ weight, P_PEOPLE, best });
+        }
+        // the long road: one leader's word to another, through the lands between
+        if (g_sc.journeys && last != P_ROAD && s.no >= 1 && lvl >= 10)
+        {
+            std::vector<Way> roads;
+            for (People const& a : g_peoples)
+            {
+                Spot const* as = LeaderSpot(a.leader);
+                if (!as || as->map != p->GetMapId() || p->GetReputationRank(a.faction) < REP_FRIENDLY ||
+                    std::hypot(as->x - p->GetPositionX(), as->y - p->GetPositionY()) > 6000.0f)
+                    continue;
+                for (People const& b : g_peoples)
+                {
+                    if (b.faction == a.faction || b.city == a.city || p->GetReputationRank(b.faction) < REP_NEUTRAL || !LeaderSpot(b.leader))
+                        continue;
+                    std::vector<uint32> r = Road(a.city, b.city);
+                    if (r.size() < 4 || r.size() > 8 || !std::all_of(r.begin() + 1, r.end() - 1, fits))
+                        continue;
+                    if (r.size() > 6)   // the land at the first city's own door, then the one before the last, are ridden through
+                        r.erase(r.begin() + 1);
+                    if (r.size() > 6)
+                        r.erase(r.end() - 2);
+                    roads.push_back({ free && a.horde != b.horde ? 3u : 1u, P_ROAD, a.faction, a.leader, b.leader, r });
+                }
+            }
+            uint32 sum = 0;
+            for (Way const& w : roads) sum += w.w;
+            if (sum)
+            {
+                uint32 roll = Rand(1, sum);
+                for (Way w : roads)
+                {
+                    if (roll <= w.w) { w.w = free ? 45 : 30; ways.push_back(w); break; }
+                    roll -= w.w;
+                }
+            }
+        }
+        // a weapon that grows with the hero (mod-everember forges it)
+        if (last != P_WEAPON && lvl >= 5 && SagaWeapon::Forge() && SagaWeapon::Kind() && !SagaWeapon::Kind()(p).empty())
+            ways.push_back({ 35, P_WEAPON });
+        // the head of a people the hero has made an enemy of: their own choices led them there
+        if (lvl >= 50)
+            for (People const& e : g_peoples)
+                if (p->GetReputationRank(e.faction) <= REP_HOSTILE && LeaderSpot(e.leader) && (free || e.horde != (p->GetTeamId() == TEAM_HORDE)))
+                {
+                    if (last != P_LEADER && used.find("," + std::to_string(e.leader) + ",") == std::string::npos)
+                        ways.push_back({ 25, P_LEADER, e.faction });
+                }
+        uint32 total = 0;
+        for (Way const& w : ways) total += w.w;
+        uint32 roll = Rand(1, total);
+        Way pick = ways.front();
+        for (Way const& w : ways)
+        {
+            if (roll <= w.w) { pick = w; break; }
+            roll -= w.w;
+        }
+        t.form = pick.form;
+        t.faction = pick.faction;
+        t.from = pick.from;
+        t.to = pick.to;
+        t.route = pick.route;
+        t.len = pick.form == P_ROAD ? uint32(pick.route.size()) : Rand(std::min<uint32>(3, g_sc.acts), g_sc.acts);
+        if (pick.form == P_PEOPLE || pick.form == P_LEADER || pick.form == P_WEAPON)
+            t.len = std::max<uint32>(t.len, std::min<uint32>(4, g_sc.acts));
+        t.veiled = pick.form == P_HUNT && t.len >= 4 && Rand(1, 100) <= 35;
+        t.lastForm = pick.form;
+        if (pick.form == P_LEADER)
+            if (People const* e = PeopleOf(pick.faction))
+            {
+                t.villain = e->leader;
+                t.side = -1;
+                t.turned = true;
+            }
+    }
+
+    // what each act is for, so the saga is one trail and not a string of troubles
+    std::string Beat(Saga const& s, uint32 k)
+    {
+        uint32 const n = SagaLen(s);
+        Plot const& t = s.plot;
+        if (t.form == P_ROAD)
+        {
+            std::string const land = k <= t.route.size() ? AreaName(t.route[k - 1]) : "";
+            if (k == 1)
+                return "plays in " + land + ": " + CreatureName(t.from) + " has the hero called, says what this errand is and why it can be nobody"
+                       " else, and someone already knows of it";
+            if (k >= n)
+                return "plays in " + land + ": the gates of the city, the last attempt to stop the hero, and the audience with " + CreatureName(t.to);
+            return "plays in " + land + ", a stage of the road: its people have a trouble of their own that bars the way or needs the hero, those who"
+                   " want the errand to fail are close, and the hero leaves with a way onward";
+        }
+        if (k >= n)
+            return "the showdown: " + CreatureName(t.villain) + " in person; what the whole saga led to is decided";
+        if (k == 1)
+            return t.form == P_WEAPON ? "the beginning: how so plain a weapon comes to the hero, the first sign that there is more to it, and the first who want it"
+                                      : "signs: the trouble is felt through others - a band or beasts of this land that are driven out, stirred up, paid or robbed by"
+                                        " the one behind it; its end shows that someone stands behind it";
+        if (k == n - 1)
+            return "he strikes back: at the hero, at those who helped them or at the place they fought for; something is lost, and the way to him lies open";
+        if (k == n / 2 + 1)
+            return "they cross paths: the one behind it turns to the hero with an offer or a threat that touches who the hero is";
+        return "closer: his own band, what they are really after, and someone who knows him";
+    }
+
     void PlanSaga(Player* p, Saga& s)
     {
         if (s.planning || s.deciding || !s.question.empty() || GameTime::GetGameTime().count() < s.retryAt)
             return;
-        bool fresh = s.no == 0 || s.title.empty() || (s.acts.empty() && s.actNo > g_sc.acts);
+        if (!s.title.empty() && s.plot.form == P_OLD)   // a saga from before there was a plot: its act is told out, then a new one begins
+        {
+            if (!s.acts.empty())
+                return;
+            s.actNo = SagaLen(s) + 1;
+        }
+        bool fresh = s.no == 0 || s.title.empty() || (s.acts.empty() && s.actNo > SagaLen(s));
         if (fresh && !s.title.empty())
             s.past += "\nThe saga \"" + s.title + "\" came to its end. (" + s.thread + ")";
+        std::vector<uint32> lands;
         if (fresh)
         {
+            lands = FitZones(p, 60);
             s.actNo = 1;
             s.actLen = 0;
             s.mains = 0;
@@ -2600,94 +2864,204 @@ namespace
             s.acts.clear();
             s.written = 0;
             s.climaxTitle.clear();
+            s.situation.clear();
+            s.villain.clear();
+            ChooseForm(p, s, lands);
         }
+        Plot& t = s.plot;
+        uint32 const n = SagaLen(s);
         uint32 have = uint32(s.acts.size());
-        uint32 want = std::min<uint32>(3, g_sc.acts + 1 - std::min(s.actNo + have, g_sc.acts + 1));
-        if (!fresh && want == 0)
-            return;
+        uint32 want = std::min<uint32>(3, n + 1 - std::min(s.actNo + have, n + 1));
+        // the people's question is asked half way: what comes after hangs on the answer and is not planned before it
+        if (t.form == P_PEOPLE && !t.turned && !fresh)
+            want = std::min<uint32>(want, n / 2 + 1 > s.actNo + have ? n / 2 + 1 - s.actNo - have : 0);
         if (fresh)
-            want = 3;
+            want = std::min<uint32>(3, t.form == P_PEOPLE ? std::max<uint32>(1, n / 2) : n);
+        if (!want)
+            return;
         std::ostringstream o;
         o << "You are the storyteller of an endless tale in World of Warcraft (Conquest of Azeroth). It follows one hero: "
           << HeroLine(p) << ". Wherever you speak of the hero, write $N.\n" << SheetLine(p)
-          << "How far the hero's name has spread: " << FameLine(p) << "\n";
+          << "How far the hero's name has spread: " << FameLine(p) << "\n" << RepLine(p, t.seen);
         if (!s.past.empty())
             o << "What has gone before:\n" << Tail(s.past, 1500) << "\n";
+        if (!t.deeds.empty())
+            o << "What the hero has really done of late (nothing else happened):\n" << DeedLines(t, 8);
         if (!s.decisions.empty())
             o << "Choices the hero made (they must matter):\n" << Tail(s.decisions, 600) << "\n";
         if (!s.cast.empty())
             o << "People the hero has met who may come back: " << Tail(s.cast, 400) << "\n";
         if (!s.threads.empty())
             o << "Threads left open by earlier sagas: " << Tail(s.threads, 400) << "\n";
+        People const* e = PeopleOf(t.faction);
+        g_villainPick[p->GetGUID().GetCounter()].clear();
         if (fresh)
-            o << "A new saga begins now, " << (!s.past.empty() ? "growing out of what went before: take up an open thread, a person met, a"
-                                                    " choice that bears fruit" : "the first of the hero's life, small and close to home")
-              << ". Give it a title, its thread (the great trouble behind it, two or three sentences), its villain (who or what"
-                 " stands behind the trouble and why they do it), its stakes (what is lost if the hero fails), an ally (one person"
-                 " of the place who will stand by the hero, by name and calling) and a loose end (something the finale will leave"
-                 " open for a later saga). Then plan its first " << want << " acts.\n";
+        {
+            o << "A new saga begins now. ";
+            switch (t.form)
+            {
+                case P_ROAD:
+                    o << "It is a long road: " << CreatureName(t.from) << " of " << FactionName(t.faction) << " has a word for " << CreatureName(t.to)
+                      << " that cannot go by their own people, and " << (IsFreeborn(p) ? "only one who is Freeborn, sworn to neither side, can carry it through both"
+                         " peoples' lands" : "it has to be someone they trust who will not be looked for") << ". Say what stands in that word and what hangs on it. The road:";
+                    for (size_t i = 0; i < t.route.size(); ++i)
+                        o << (i ? " > " : " ") << AreaName(t.route[i]);
+                    o << ". Someone wants it never to arrive: that one is the villain.\n";
+                    break;
+                case P_WEAPON:
+                    o << "It turns on a single weapon: a " << SagaWeapon::Kind()(p) << ", plain and worn and laughed at, that comes to the hero now and wakes as the"
+                         " saga goes on - finer with every act, and at the end a weapon of legend that is the hero's alone. Tell who made it and for what, why it"
+                         " sleeps, and why it answers this hero (their calling, their people, their past). weapon_name: the name it bears from first to last (two to"
+                         " four words); weapon_line: one short sentence on it; weapon_power: the power it wakes to, in two or three plain words. The villain wants it"
+                         " or fears it. It is the one thing of worth in this tale.\n";
+                    break;
+                case P_PEOPLE:
+                    o << "It turns on a people: " << FactionName(t.faction) << ", who are " << RankWord(p->GetReputationRank(t.faction)) << " to the hero. Their own"
+                         " trouble draws the hero in; half way the hero will have to choose whether to stand with them or against them, and the end either"
+                         " mends everything between them or breaks it. So let both sides of the matter be understandable, with a real wrong on each.\n";
+                    break;
+                case P_LEADER:
+                    o << "The hero has long been an enemy of " << FactionName(t.faction) << ". Now it comes to the very top: the saga leads to "
+                      << CreatureName(t.villain) << ", step by step, through their own land and city, and the hero will need a great company at the end."
+                         " Tell it from the hero's side, without making a monster of the one they face.\n";
+                    break;
+                default:
+                    o << (!s.past.empty() ? "It grows out of what went before where that fits: an open thread, a person met, a choice that bears fruit.\n"
+                                          : "It is the first of the hero's life, small and close to home at the start.\n");
+                    if (t.veiled)
+                        o << "For most of it nobody knows who stands behind the trouble, and the wrong one is suspected first: keep the villain's name out of the"
+                             " title, the thread, and the titles and goals of the acts.\n";
+                    break;
+            }
+            if (t.form != P_LEADER)
+            {
+                std::vector<uint32> own;
+                if (t.form == P_ROAD)
+                    own = t.route;
+                else if (e)
+                    own = e->lands;
+                std::vector<Villain const*> v = VillainsFor(p, lands, t.used, own);
+                if (!v.empty())
+                {
+                    o << "Who stands behind the trouble: choose ONE of these, who really live in the world (villain_pick is the number), the one who makes the"
+                         " best story for this hero. Keep the name and what they are; invent what they want and why:\n";
+                    for (size_t i = 0; i < v.size(); ++i)
+                    {
+                        o << (i + 1) << ". " << VillainText(*v[i]) << "\n";
+                        g_villainPick[p->GetGUID().GetCounter()].push_back(v[i]->entry);
+                    }
+                }
+            }
+            o << "Give the saga a title, its thread (the great trouble behind it, two or three sentences), its villain (that one by name: what they want"
+                 " and why, one or two sentences - a reason a person could have, not evil for its own sake), its stakes (what is lost if the hero"
+                 " fails, and what it means to the hero themselves), an ally (one person of the place who will stand by the hero, by name and"
+                 " calling) and a loose end (something the finale will leave open for a later saga). villain_letter: what the villain will write to"
+                 " the hero when their paths cross, an offer or a threat in three to five sentences, in the first person, signed with the name.\n"
+                 "The saga has " << n << " acts; plan its first " << want << ".\n";
+        }
         else
         {
             o << "The saga \"" << s.title << "\": " << s.thread << " Its villain: " << s.villain << ". At stake: " << s.stakes
-              << "\nIt has " << g_sc.acts << " acts; act " << s.actNo << " is going on now";
+              << "\nIt has " << n << " acts; act " << s.actNo << " is going on now";
             for (size_t i = 0; i < s.acts.size(); ++i)
                 o << (i ? "; then act " + std::to_string(s.actNo + i) : ": ") << " \"" << s.acts[i].title << "\" - " << s.acts[i].goal;
-            o << ".\nPlan the next " << want << " act(s), after those. Keep saga_title, thread, villain, stakes, ally and loose_end"
-                 " as they are.\nThe fields act1_" << (want > 1 ? " to act" + std::to_string(want) + "_" : std::string()) << " are for these"
-                 " NEW acts: act1_ is the saga's act " << (s.actNo + have) << ", not its first one. Do not write down the acts above again.\n";
+            o << ".\n";
+            if (t.form == P_WEAPON)
+                o << "It turns on the weapon " << s.wname << ", which the hero bears and which grows finer with each act.\n";
+            if (t.form == P_PEOPLE && t.side)
+                o << "The hero has chosen to stand " << (t.side > 0 ? "WITH " : "AGAINST ") << FactionName(t.faction) << (t.side > 0 ? "" : ": from now on their"
+                     " soldiers are the foe, and whoever asks the hero for help has a grievance against them") << ".\n";
+            o << "Plan the next " << want << " act(s), after those. Keep saga_title, thread, villain, stakes, ally and loose_end as they are.\n"
+                 "The fields act1_" << (want > 1 ? " to act" + std::to_string(want) + "_" : std::string()) << " are for these NEW acts: act1_ is"
+                 " the saga's act " << (s.actNo + have) << ", not its first one. Do not write down the acts above again.\n";
         }
         if (std::string told = ToldActs(s); !told.empty())
-            o << "Acts told already: " << told << ". None of them comes again, under this name or another: every new act brings"
-                 " another trouble, another deed and another foe, and the tale is further on than before.\n";
-        uint32 first = fresh ? 1 : s.actNo + have;
-        if (first + want - 1 >= g_sc.acts)
-            o << "Act " << g_sc.acts << " is the saga's finale: the villain is faced and the great trouble ended.\n";
-        o << "Lands fit for the hero's strength (the saga may lead through any of them; the first is where the hero is):\n"
-          << FitLands(p) << NearbyWorld(p);
-        o << "The world is the World of Warcraft as its lore tells it: keep to it. The hero is a newcomer on that stage; what"
-             " the hero is (people, calling, roleplay sheet) shapes how folk meet them and why they are the one asked, never"
-             " the facts of the world. Let the saga's size fit how far the hero's name has spread.\n"
-             "Each act is a small story of its own that leads into the next: a title, its goal (what must be done and why,"
-             " one sentence), its foe (a kind of creature that really lives in its land), where it plays (one land from the"
-             " list, by its name), its steps (four or five stations of the act, each following from the one before - what is"
-             " learned or won makes the next needed - the last one the act's decisive moment; \" > \" between them), and its"
-             " situation (how things stand in that place when the act begins: who suffers, what is short, what threatens;"
-             " two sentences).\n"
-             "The hero's tasks can only send them against creatures that exist in the game. Invent no monsters, tombs or"
-             " ruins; use the lore of Azeroth, no game terms.\n"
-             "Reply with one JSON object: saga_title, thread, villain, stakes, ally, loose_end, and for each new act K from 1"
-             " to " << want << ": actK_title, actK_goal, actK_foe, actK_where, actK_steps, actK_situation.";
+            o << "Acts told already: " << told << ". None of them comes again under this name or another.\n";
+        uint32 const first = fresh ? 1 : s.actNo + have;
+        o << "What each act is for:\n";
+        for (uint32 i = 0; i < want; ++i)
+            o << "- act" << (i + 1) << "_ (the saga's act " << (first + i) << " of " << n << "): " << Beat(s, first + i) << ".\n";
+        o << "ONE TRAIL: every act is the next step on the same trail to the same villain. Foes may change, but never without reason: each act's end"
+             " shows who sent, drove, paid or armed the ones just fought, and that is the next act's foe. After each act a reader must be able to say in"
+             " one sentence how it brought the hero closer to the one behind it all.\n"
+             "Build the story on people, wrongs, debts, fear, love and ambition. No artifacts, relics, tomes, ledgers, maps, blueprints, crystals, strange"
+             " hums or unknown energies" << (t.form == P_WEAPON ? ", but for the weapon itself" : "") << ".\n"
+             "Lands fit for the hero's strength (the first is where the hero is):\n" << FitLands(p) << NearbyWorld(p);
+        if (Villain const* v = VillainOf(t.villain); v && !fresh)
+            o << "The villain: " << VillainText(*v) << ".\n";
+        if (t.form == P_LEADER || (t.form == P_PEOPLE && t.side < 0))
+            if (auto f = g_factionFolk.find(t.faction); f != g_factionFolk.end())
+            {
+                o << "Their soldiers:";
+                for (size_t i = 0; i < f->second.size() && i < 5; ++i)
+                    o << (i ? ", " : " ") << CreatureName(f->second[i]);
+                o << ".\n";
+            }
+        o << "The world is the World of Warcraft as its lore tells it: keep to it. The hero is what they are (people, calling, roleplay sheet): that"
+             " shapes how folk meet them and why they are the one asked. Let the saga be about this hero, not about any hero.\n"
+             "Each act: a title; its goal (what must be done and why, one sentence); its foe (one kind of creature from the villain's band or from"
+             " the creatures named above, by its exact name); where it plays (one land from the list, by its name); its steps (three or four stations,"
+             " each following from the one before, things the hero can really do: seek someone out, scout a place, fight a band, gather what it carries,"
+             " stand in a battle - the last one a fight against its strongest; \" > \" between them); its situation (who suffers, what is short, what"
+             " threatens, in two sentences); its sky: empty for most acts, or - where the story has a cause for it, a rite, a curse, a battle's eve -"
+             " one of: " << SkyWords << ".\n"
+             "Every act needs one great moment a player would tell a friend about: an audience, a betrayal, an ambush, a battle, a bargain.\n"
+             "Invent no monsters, tombs or ruins; no game terms.\n"
+             "Reply with one JSON object: saga_title, thread, villain, villain_pick, stakes, ally, loose_end, villain_letter"
+          << (t.form == P_WEAPON ? ", weapon_name, weapon_line, weapon_power" : "") << ", and for each new act K from 1 to " << want
+          << ": actK_title, actK_goal, actK_foe, actK_where, actK_steps, actK_situation, actK_sky.";
         s.planning = true;
         ObjectGuid::LowType guid = p->GetGUID().GetCounter();
         // room for all acts at once: piecemeal plans lose the thread
-        if (!CoaChatBridge::GenerateJson(o.str(), 2500, PlanSchema, [guid](bool ok, std::string const& text)
+        if (!CoaChatBridge::GenerateJson(o.str(), 3000, PlanSchema, [guid](bool ok, std::string const& text)
             {
                 std::lock_guard<std::mutex> lock(g_sagaLock);
-                g_sagaDone.push_back({ guid, false, ok, text });
+                g_sagaDone.push_back({ guid, 0, ok, text });
             }))
         {
             s.planning = false;
             s.retryAt = GameTime::GetGameTime().count() + 60;
         }
         else
-            LOG_INFO("module", "Personal Journey: {} acts of {}'s saga are being planned.", want, p->GetName());
+            LOG_INFO("module", "Personal Journey: {} acts of {}'s saga are being planned (kind {}, {} acts in all).", want, p->GetName(), uint32(t.form), n);
     }
 
-    void AskChoice(Player* p, Saga& s, Act const& done, std::string const& how, bool mid = false, std::string const& teller = "")
+    // What may follow from a choice: only what the realm can really bring about.
+    char const* const Consequences =
+        "power (the hero takes something for themselves: a fine piece of gear, and those turned down are angrier for it), "
+        "ally (someone is in the hero's debt and will fight beside them in the next great battle), "
+        "letter (the people turned down write to the hero), "
+        "hunters (hired blades will come after the hero on the road), "
+        "raid (the foe strikes at the nearest village), "
+        "feud (the people turned down send their own soldiers against the place the hero stood up for), "
+        "occupation (the foe takes the place nearby and holds it until someone wins it back), "
+        "sky (the weather itself turns: storm, fog, black rain or an endless night over the land), "
+        "peace (the foe keeps away from here for a while)";
+
+    void AskChoice(Player* p, Saga& s, Act const& done, std::string const& how, bool mid = false, std::string const& teller = "", uint8 turn = 0)
     {
+        Plot& t = s.plot;
         std::ostringstream o;
-        o << "You are the storyteller of an endless tale in World of Warcraft. Its hero: " << HeroLine(p) << ". The saga \""
-          << s.title << "\": " << s.thread << "\n";
+        o << "You are the storyteller of an endless tale in World of Warcraft. Its hero: " << HeroLine(p) << ".\n" << SheetLine(p)
+          << "The saga \"" << s.title << "\". Its villain: " << (t.veiled && s.actNo < SagaLen(s) ? std::string("not known to the hero yet") : s.villain) << "\n"
+          << "WHAT THE HERO HAS REALLY DONE, all of it - nothing else ever happened, whatever the plan says:\n" << DeedLines(t, 8)
+          << RepLine(p, t.seen);
         if (!s.decisions.empty())
             o << "Choices the hero made before: " << Tail(s.decisions, 600) << "\n"
                  "Those are settled for good. This choice must be new in kind: no dilemma like one of those above, in another"
-                 " dress, and not about the same object again (who shall have it, keep it or give it up); rather whom to trust,"
-                 " help, spare, warn or follow, or what to risk.\n";
+                 " dress.\n";
         std::string area = AreaName(p->GetAreaId()), zone = AreaName(p->GetZoneId());
         o << "Where the hero stands now: " << (area.empty() || area == zone ? zone : area + " in " + zone) << ".\n";
-        if (mid)
-            o << "Act " << s.actNo << " is under way: \"" << done.title << "\" - " << done.goal << " The hero has just handed in this"
-                 " task to " << (teller.empty() ? std::string("the one who asked for it") : teller) << ": " << how << "\n"
+        if (turn == 1)
+            o << "This is the turning point of the saga, and it is about " << FactionName(t.faction) << ": the hero must now stand WITH them or AGAINST"
+                 " them. option_a is to stand with them, option_b to turn against them. Let the scene show both the wrong done to them and the wrong they"
+                 " have done; someone of theirs and someone who hates them both speak to the hero. faction_a must be \"" << FactionName(t.faction)
+              << "\" and faction_b empty. The player must understand that there is no easy way back.\n";
+        else if (turn == 2)
+            o << "The saga is at its end: " << CreatureName(t.villain) << " is beaten (" << how << "). The last word is the hero's: what becomes of what the"
+                 " villain leaves behind - the band without a master, the power, the people who followed or suffered. Two ways, both understandable.\n";
+        else if (mid)
+            o << "The hero has just handed in this task to " << (teller.empty() ? std::string("the one who asked for it") : teller) << ": " << how << "\n"
                  "While the hero was away, something happened elsewhere that touches the saga, and " << (teller.empty() ? "that person"
                  : teller) << " tells the hero of it now, as news. Does a real dilemma come of that news, one that belongs to this saga,"
                  " this place and these people?"
@@ -2695,40 +3069,84 @@ namespace
                  "If it fits, the hero must make a choice with weight, as in a good roleplaying game: two ways on, both"
                  " understandable, each with a price.\n";
         else
-            o << "An act has just ended: \"" << done.title << "\" - " << done.goal << " The hero's last deed: " << how << "\n"
+            o << "An act has just ended: \"" << done.title << "\". The hero's last deed: " << how << "\n"
                  "Now the hero must make a choice with weight, as in a good roleplaying game: two ways on, both understandable,"
                  " each with a price.\n";
-        // the player read only the task: a choice out of nowhere cannot be weighed (Chris, 25 Dec 2026)
-        o << "The player knows nothing but the task they just finished, and played nothing else: never say the hero saw, met,"
-             " found or did anything more than that task. So first tell the scene that leads to the choice, in scene: five to"
-             " eight sentences" << (mid ? ", spoken by " + (teller.empty() ? std::string("the one the hero handed the task to") : teller) +
+        // the player read only the task: a choice out of nowhere cannot be weighed (Chris, 25 Dec 2026); and the plan is
+        // no deed: relics "recovered" and tunnels "cleared" that nobody ever saw (2 Jan 2027)
+        o << "Never say the hero saw, met, found, took, carried or did anything that is not in the list of deeds; the hero owns no relic, artifact,"
+             " map, book or letter. What is new is told as news or happens now, before the hero's eyes. The choice is about people: whom to trust, help,"
+             " spare, warn, follow, betray, or what to risk - never about who shall have some object.\n"
+             "scene: five to eight sentences" << (mid ? ", spoken by " + (teller.empty() ? std::string("the one the hero handed the task to") : teller) +
                                          " in the first person to the hero: the news, who these people are, what they want and what"
                                          " they have done"
-                                       : ", speaking to the hero as \"you\": what the act's end has brought about, who or what"
+                                       : ", speaking to the hero as \"you\": what the last deed has brought about, who"
                                          " is before the hero now, what they want and what they have done")
           << ", tied to the saga; what each way would mean for them and for the story, but not how it ends. Only creatures,"
-             " peoples and places that exist in World of Warcraft; nothing the scene does not explain. No game terms.\n"
+             " peoples and places that exist in World of Warcraft; nothing the scene does not explain. Promise nothing that will not come: no new"
+             " strength, no secret knowledge. No game terms.\n"
              "question: the question itself as the hero hears it from someone in the scene, one or two sentences.\n"
              "option_a and option_b: what the hero does, in the imperative, at most twelve words, clear enough to choose"
              " without the scene, never giving away what follows from it. follows: if this choice grows out of one of the"
              " hero's earlier choices, that earlier choice in a few words; otherwise empty. faction_a and faction_b: the name of a"
-             " faction of Azeroth that would think better of the hero for that way (Stormwind, Ironforge, Darnassus, Gnomeregan"
+             " faction of Azeroth that would think better of the hero for that way - and worse for the other - (Stormwind, Ironforge, Darnassus, Gnomeregan"
              " Exiles, Orgrimmar, Thunder Bluff, Undercity, Darkspear Trolls, Argent Dawn, Cenarion Circle, Bloodsail Buccaneers,"
-             " Ravenholdt ...), or empty. One JSON object.";
+             " Ravenholdt ...), or empty.\n"
+             "consequence_a and consequence_b: what really comes of each way, ONE word from this list, the two different where you can: " << Consequences << ".\n"
+             "spurned_letter: if the consequence of a way is letter, feud or hunters: what those turned down write to the hero afterwards, three or four"
+             " sentences in the first person, angry, hurt or cold; otherwise empty. One JSON object.";
+        t.weight = turn == 1 ? 3000 : 0;
         s.deciding = true;
         s.choicePrompt = o.str();
         s.choiceRetried = false;
         // the window names where the choice comes from (Chris, 25 Dec 2026: news, an act's end, a consequence)
         s.from = mid ? (teller.empty() ? std::string("News, as you hand in your task") : "News from " + teller)
+                     : turn == 2 ? "The end of the saga: " + s.title
                      : "The end of Act " + std::to_string(std::max<uint32>(1, s.actNo - 1)) + ": " + done.title;   // already counted on
+        if (turn == 1)
+            s.from = "With " + FactionName(t.faction) + " or against them - this weighs for good";
         ObjectGuid::LowType guid = p->GetGUID().GetCounter();
-        if (!CoaChatBridge::GenerateJson(o.str(), 1400, ChoiceSchema, [guid](bool ok, std::string const& text)
+        if (!CoaChatBridge::GenerateJson(o.str(), 1600, ChoiceSchema, [guid](bool ok, std::string const& text)
             {
                 std::lock_guard<std::mutex> lock(g_sagaLock);
-                g_sagaDone.push_back({ guid, true, ok, text });
+                g_sagaDone.push_back({ guid, 1, ok, text });
             }))
             s.deciding = false;
     }
+
+    // How much the open choice moves the peoples: gains for the one, as much lost with the other. The turning point of a
+    // people's saga moves a whole rank, up or down.
+    int32 ChoiceWeight(Plot const& t) { return t.weight ? int32(t.weight) : int32(g_sc.weight); }
+
+    // the hero answered in their own words (.journey answer): the model finds what deed that is and what comes of it
+    bool SagaAnswer(Player* p, std::string const& words)
+    {
+        Saga& s = g_sagas[p->GetGUID().GetCounter()];
+        if (s.question.empty() || s.deciding || words.size() < 3)
+            return false;
+        std::ostringstream o;
+        o << "You are the storyteller of a tale in World of Warcraft. Its hero: " << HeroLine(p) << ".\n" << RepLine(p, s.plot.seen)
+          << "The hero stands before a choice:\n" << FromOf(s.question).second << "\n1: " << s.optA << " (" << s.factionA << " would think better of them)\n2: "
+          << s.optB << " (" << s.factionB << " would think better of them)\n"
+          << "Instead of taking one of the two ways as they are, the hero answers in their own words: \"" << words.substr(0, 300) << "\"\n"
+             "Take the hero at their word: they may bargain, lie, threaten, refuse, play both against each other. A claim of something they cannot have or"
+             " do stays an empty claim, and those before them know it.\n"
+             "reply: how those before the hero answer, two or three sentences, as spoken words.\ndeed: what the hero has thereby done, in the imperative, at"
+             " most fourteen words.\ncloser_to: 1 or 2, the way it is nearer to; 0 if neither.\nfaction_up and faction_down: who thinks better and who"
+             " worse of the hero for it, names from the two above or empty.\nconsequence: ONE word from: " << Consequences << ".\nOne JSON object.";
+        ObjectGuid::LowType guid = p->GetGUID().GetCounter();
+        if (!CoaChatBridge::GenerateJson(o.str(), 700, AnswerSchema, [guid](bool ok, std::string const& text)
+            {
+                std::lock_guard<std::mutex> lock(g_sagaLock);
+                g_sagaDone.push_back({ guid, 2, ok, text });
+            }))
+            return false;
+        s.deciding = true;
+        return true;
+    }
+
+    bool SagaSettle(Player* p, Saga& s, std::string const& chose, std::string const& other, std::string const& favour, std::string const& spurned,
+                    std::string const& follows, uint32 way);
 
     std::string RepPreview(Player* p, std::string const& favour, std::string const& spurned);
 
@@ -2799,9 +3217,16 @@ namespace
         };
         if (!g_sc.decisionRep)
             return out;
-        one(favour, g_sc.decisionRep);
+        Plot const& t = g_sagas[p->GetGUID().GetCounter()].plot;
+        int32 const w = ChoiceWeight(t);
+        if (t.weight)   // with a people or against them: the second way is theirs as well, the other way round
+        {
+            one(FactionName(t.faction), favour.empty() ? -w : w);
+            return out;
+        }
+        one(favour, w);
         if (!Lower(spurned).empty() && Lower(spurned) != Lower(favour))
-            one(spurned, -g_sc.decisionRep / 2);
+            one(spurned, -w);
         return out;
     }
 
@@ -2820,7 +3245,25 @@ namespace
                 continue;
             Saga& s = it->second;
             std::string text = StripThoughts(d.text);
-            if (d.decision)
+            if (d.what == 2)
+            {
+                s.deciding = false;
+                std::string const deed = JsonField(text, "deed"), reply = JsonField(text, "reply");
+                if (!d.ok || deed.size() < 4)
+                {
+                    ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r They only look at you. Say it another way, or take one of the two.");
+                    Present(p, s);
+                    continue;
+                }
+                uint32 const way = uint32(std::max(0, std::atoi(JsonField(text, "closer_to").c_str())));
+                ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + Named(p, reply, true));
+                Whisper(p, "PJ\tREPLY\t" + Named(p, reply, true).substr(0, 230));
+                PersonalJourney_TextLog(p, "own words", deed + "\n" + reply + "\n(" + JsonField(text, "consequence") + ")");
+                SagaSettle(p, s, deed, way == 1 ? s.optB : way == 2 ? s.optA : s.optA + " / " + s.optB, JsonField(text, "faction_up"),
+                           JsonField(text, "faction_down"), JsonField(text, "consequence"), way);
+                continue;
+            }
+            if (d.what == 1)
             {
                 s.deciding = false;
                 s.question = JsonField(text, "question");
@@ -2835,7 +3278,15 @@ namespace
                 s.optB = JsonField(text, "option_b");
                 s.factionA = JsonField(text, "faction_a");
                 s.factionB = JsonField(text, "faction_b");
-                bool const again = d.ok && !s.optA.empty() && !s.optB.empty() && SameDilemma(s, s.optA, s.optB);
+                s.plot.consA = Lower(JsonField(text, "consequence_a")).substr(0, 30);
+                s.plot.consB = Lower(JsonField(text, "consequence_b")).substr(0, 30);
+                s.plot.spurned = JsonField(text, "spurned_letter").substr(0, 900);
+                if (s.plot.weight)   // the turning point: with the people or against them, whatever the model wrote there
+                {
+                    s.factionA = FactionName(s.plot.faction);
+                    s.factionB.clear();
+                }
+                bool const again = d.ok && !s.optA.empty() && !s.optB.empty() && !s.plot.weight && SameDilemma(s, s.optA, s.optB);
                 if (again && !s.choiceRetried && !s.choicePrompt.empty())
                 {
                     s.choiceRetried = true;
@@ -2845,7 +3296,7 @@ namespace
                     if (CoaChatBridge::GenerateJson(prompt, 1400, ChoiceSchema, [guid](bool ok, std::string const& t)
                         {
                             std::lock_guard<std::mutex> lock(g_sagaLock);
-                            g_sagaDone.push_back({ guid, true, ok, t });
+                            g_sagaDone.push_back({ guid, 1, ok, t });
                         }))
                     {
                         s.deciding = true;
@@ -2856,11 +3307,21 @@ namespace
                 if (!d.ok || again || s.question.size() < 10 || s.optA.empty() || s.optB.empty() || AskedBefore(s, AskOf(s.question)))
                 {
                     s.question.clear();   // no choice this time: the story simply goes on
+                    if (s.plot.weight)
+                    {
+                        s.plot.turned = false;   // the turning point has to come: asked again at the next act's end
+                        s.plot.weight = 0;
+                        if (s.acts.empty() && s.actNo <= SagaLen(s))
+                        {
+                            s.plot.turned = true;   // nothing planned to go on with: they stay with the people
+                            s.plot.side = 1;
+                        }
+                    }
                     PlanSaga(p, s);
                 }
                 else
                 {
-                    PersonalJourney_TextLog(p, "choice", s.question + "\n1: " + s.optA + "\n2: " + s.optB);
+                    PersonalJourney_TextLog(p, "choice", s.question + "\n1: " + s.optA + " (" + s.plot.consA + ")\n2: " + s.optB + " (" + s.plot.consB + ")");
                     Present(p, s);
                 }
                 SaveSaga(d.guid, s);
@@ -2874,11 +3335,11 @@ namespace
                 std::string k = "act" + std::to_string(i) + "_";
                 Act a{ JsonField(text, (k + "title").c_str()), JsonField(text, (k + "goal").c_str()), JsonField(text, (k + "foe").c_str()),
                        JsonField(text, (k + "where").c_str()), JsonField(text, (k + "steps").c_str()), 0,
-                       JsonField(text, (k + "situation").c_str()) };
-                for (std::string* f : { &a.title, &a.goal, &a.foe, &a.where, &a.steps, &a.start })   // one line a field when kept
+                       JsonField(text, (k + "situation").c_str()), JsonField(text, (k + "sky").c_str()) };
+                for (std::string* f : { &a.title, &a.goal, &a.foe, &a.where, &a.steps, &a.start, &a.mood })   // one line a field when kept
                     std::replace_if(f->begin(), f->end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
                 a.zone = ZoneByName(p, a.where);
-                if (a.title.empty() || a.goal.empty() || s.actNo + s.acts.size() > g_sc.acts)
+                if (a.title.empty() || a.goal.empty() || s.actNo + s.acts.size() > SagaLen(s))
                     break;   // the model may write more acts than were asked for
                 if (ActTold(s, a.title) || std::any_of(s.acts.begin(), s.acts.end(), [&a](Act const& o)
                     { return Bare(o.title) == Bare(a.title) || Bare(o.goal) == Bare(a.goal); }))
@@ -2886,6 +3347,12 @@ namespace
                     ++twice;   // the model wrote down the saga so far once more: not told twice
                     continue;
                 }
+                if (s.plot.form == P_ROAD)   // the road is the server's: each act plays in its land
+                    if (size_t at = s.actNo + s.acts.size() - 1; at < s.plot.route.size())
+                    {
+                        a.zone = s.plot.route[at];
+                        a.where = AreaName(a.zone);
+                    }
                 s.acts.push_back(a);
                 ++got;
             }
@@ -2894,7 +3361,7 @@ namespace
             if (!d.ok || !got)
             {
                 if (twice && s.acts.empty() && !s.title.empty() && s.fails >= 3)
-                    s.actNo = g_sc.acts + 1;   // nothing new comes to the model for this saga: the next one begins
+                    s.actNo = SagaLen(s) + 1;   // nothing new comes to the model for this saga: the next one begins
                 s.retryAt = GameTime::GetGameTime().count() + std::min<uint32>(600, 30u << std::min<uint32>(s.fails++, 4));
                 continue;
             }
@@ -2908,6 +3375,38 @@ namespace
                 s.stakes = JsonField(text, "stakes");
                 if (s.villain.empty())
                     s.villain = "unknown yet";
+                {
+                    Plot& t = s.plot;
+                    auto const& from = g_villainPick[d.guid];
+                    if (!t.villain && !from.empty())
+                    {
+                        uint32 pick = uint32(std::max(1, std::atoi(JsonField(text, "villain_pick").c_str())));
+                        // the name told wins over the number: models miscount
+                        for (size_t k = 0; k < from.size(); ++k)
+                            if (Lower(s.villain).find(Lower(CreatureName(from[k]))) != std::string::npos)
+                                pick = uint32(k + 1);
+                        t.villain = from[std::min<size_t>(pick, from.size()) - 1];
+                        if (Lower(s.villain).find(Lower(CreatureName(t.villain)).substr(0, 5)) == std::string::npos)
+                            s.villain = CreatureName(t.villain) + ": " + s.villain;
+                    }
+                    if (t.villain)
+                        t.used = (t.used.empty() ? "," : t.used) + std::to_string(t.villain) + ",";
+                    while (std::count(t.used.begin(), t.used.end(), ',') > 12)
+                        t.used.erase(0, t.used.find(',', 1));
+                    t.letter = JsonField(text, "villain_letter").substr(0, 1200);
+                    t.seen = RepSnapshot(p);
+                    if (t.form == P_WEAPON)
+                    {
+                        s.wname = Clean(JsonField(text, "weapon_name")).substr(0, 48);
+                        s.wline = Clean(JsonField(text, "weapon_line")).substr(0, 160);
+                        s.wpower = Clean(JsonField(text, "weapon_power")).substr(0, 60);
+                        if (s.wname.size() < 3)
+                            s.wname = "The Sleeper";
+                        s.weapon = SagaWeapon::Forge() ? SagaWeapon::Forge()(p, s.wname, s.wline, "", 1, 0) : 0;
+                        if (s.weapon)
+                            ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r |cffffffff" + s.wname + "|r has found its way to you. It does not look like much.");
+                    }
+                }
                 std::string ally = JsonField(text, "ally"), loose = JsonField(text, "loose_end");
                 if (!ally.empty())
                     s.cast = Tail(s.cast + (s.cast.empty() ? "" : "; ") + ally + " (saga \"" + s.title + "\")", 600);
@@ -2954,14 +3453,16 @@ namespace
         if (!s.climaxTitle.empty())
             return 0;   // the climax is out; the act waits for it
         if (!s.actLen)   // no fixed pattern: each act is a little longer or shorter
-            s.actLen = std::max<uint32>(2, g_sc.actTasks - 1 + Rand(0, 3));
+            s.actLen = s.plot.form == P_ROAD ? 3u : std::max<uint32>(3, g_sc.actTasks - 1 + Rand(0, 2));   // on the road nobody stays long
+        if (!s.written)
+            return 1;   // an act begins with its own trail, a long road with the one who sends the hero
         uint32 n = s.written, left = s.actLen > n ? s.actLen - n : 0;
         uint32 const need = s.actLen >= 4 ? 2 : 1;   // stations walked before the climax: with one alone it came out of nowhere
         if (left <= 1)
             return s.mains >= need ? 3 : 1;
         if (s.mains < need && left <= 1 + need - s.mains)
             return 1;
-        return Rand(1, 100) <= 45 ? 1 : 2;   // errands come as they come: sometimes three before the story moves on
+        return Rand(1, 100) <= 70 ? 1 : 2;   // the saga carries most of it; everyday needs come between and as favours
     }
 
     std::string SagaSection(Player* p, uint8 role)
@@ -2976,8 +3477,19 @@ namespace
         if (role != 3)
             o << "The task's title is its own: never the act's name, nor one of an earlier task.\n";
         o << "The hero's saga: \"" << s.title << "\". " << s.thread << "\n";
+        Plot const& t = s.plot;
         if (!s.villain.empty())
-            o << "Behind it: " << s.villain << ". At stake: " << s.stakes << "\n";
+            o << "Behind it: " << s.villain << " At stake: " << s.stakes << "\n";
+        if (t.veiled && s.actNo < SagaLen(s))
+            o << "The hero does NOT know who stands behind it, and the giver does not either: never say that name; a hint, a description, a wrong guess at most.\n";
+        if (t.form == P_PEOPLE && t.side)
+            o << "The hero stands " << (t.side > 0 ? "WITH " : "AGAINST ") << FactionName(t.faction) << " in this.\n";
+        if (t.form == P_WEAPON)
+            o << "The hero bears " << s.wname << ", the weapon this saga is about.\n";
+        if (t.form == P_ROAD)
+            o << "The hero carries a sealed word from " << CreatureName(t.from) << " to " << CreatureName(t.to) << "; few should know of it.\n";
+        if (!t.deeds.empty())
+            o << "WHAT THE HERO HAS REALLY DONE (speak of nothing else as done by them - no thing recovered, no place cleared that is not here):\n" << DeedLines(t, 6);
         o << "How far the hero's name has spread: " << FameLine(p) << " The giver speaks to the hero as such a one.\n";
         if (!s.past.empty())
             o << "Before: " << Tail(s.past, 500) << "\n";
@@ -2986,7 +3498,7 @@ namespace
                  " tell it again, go on from what came of them.)\n";
         if (!s.cast.empty())
             o << "People of the hero's tale (one may be the giver's friend, or be spoken of): " << Tail(s.cast, 300) << "\n";
-        o << "Now act " << s.actNo << " of " << g_sc.acts << ": \"" << a.title << "\" - " << a.goal << " (foe: " << a.foe
+        o << "Now act " << s.actNo << " of " << SagaLen(s) << ": \"" << a.title << "\" - " << a.goal << " (foe: " << a.foe
           << "; where: " << a.where << ").\n";
         // the act's stations: the main tasks walk them one by one, each growing from what the last one brought
         std::vector<std::string> steps;
@@ -3005,7 +3517,7 @@ namespace
             uint32 at = std::min<uint32>(s.mains, uint32(steps.size()) - 1);
             o << "The act's stations: ";
             for (size_t i = 0; i < steps.size(); ++i)
-                o << (i ? " > " : "") << steps[i] << (i < at ? " (done)" : i == at ? " (NOW)" : "");
+                o << (i ? " > " : "") << steps[i] << (i < at ? " (behind them)" : i == at ? " (NOW)" : "");
             o << "\n";
         }
         if (!s.situation.empty())
@@ -3015,7 +3527,12 @@ namespace
              " act's trouble, be stirred up or driven by it.\n"
              "The task grows out of how things stand now: the giver says what the hero's last deed changed and why this is"
              " needed next. Never thank the hero for one thing and then ask for an unrelated one.\n";
-        if (role == 3)
+        if (role == 3 && s.actNo >= SagaLen(s))
+            o << "This task is the END OF THE WHOLE SAGA" << (t.form == P_ROAD ? ": the audience the long road led to. " + CreatureName(t.to) + " receives the word; the DONE"
+                 " lines are theirs, and the answer hangs on what the hero did on the way. Make it solemn.\n"
+                 : ": the hero goes to meet " + CreatureName(t.villain) + " themselves. Name them, say what it was all for, what the hero risks and that they should"
+                   " not go alone if it is more than one can do. The DONE lines close the saga.\n");
+        else if (role == 3)
             o << "This task is the act's climax, its last station: the decisive blow against the act's trouble here, through"
                  " the targets below, the end of this act. Make it feel like that.\n";
         else if (role == 2)
@@ -3080,7 +3597,14 @@ namespace
             s.honor.erase(h);
         }
         Act done = s.acts.front();
+        if (!done.mood.empty())
+            ClearSky(done.zone);   // the curse is broken with the act
         s.acts.erase(s.acts.begin());
+        if (s.plot.form == P_OLD)
+        {
+            s.acts.clear();
+            s.actNo = SagaLen(s);
+        }
         s.situation = s.acts.empty() ? "" : s.acts.front().start;   // the next act begins where things stand there
         s.past += "\nAct " + std::to_string(s.actNo) + ", \"" + done.title + "\": " + done.goal + " - " + objective + " (done)";
         CoaChatBridge::Happened(p, "An act of your saga ended: " + done.title + ".");
@@ -3091,42 +3615,102 @@ namespace
         s.mains = 0;
         s.midAsked = false;
         s.climaxTitle.clear();
-        if (s.actNo > g_sc.acts)
+        Plot& t = s.plot;
+        uint32 const n = SagaLen(s);
+        bool const ended = s.actNo > n;
+        if (t.form == P_WEAPON && s.weapon && SagaWeapon::Forge())
+        {
+            uint32 const quality = ended ? 4u : std::min<uint32>(3, 1 + (3 * (s.actNo - 1) + n / 2) / n);
+            if (uint32 now = SagaWeapon::Forge()(p, s.wname, s.wline, ended || quality >= 3 ? s.wpower : "", quality, s.weapon))
+            {
+                s.weapon = now;
+                Herald(p, s.wname + (ended ? " is awake at last" : " stirs in your hand"));
+                PersonalJourney_TextLog(p, "weapon", s.wname + " (" + std::to_string(now) + ", quality " + std::to_string(quality) + ")");
+            }
+        }
+        if (ended)
         {
             Herald(p, "The saga " + s.title + " has come to its end.");
             CoaChatBridge::Happened(p, "Your saga \"" + s.title + "\" came to its end.");
             CoaChatBridge::Record(p, 0, std::string(p->GetName()) + " brought the saga of \"" + s.title + "\" to its end: " + s.thread, 8);
             s.acts.clear();
+            t.helped = false;
+            // a people's saga ends with their mind made up; a road well travelled is remembered at both its ends
+            auto weigh = [p](uint32 faction, int32 delta)
+            {
+                if (FactionEntry const* f = sFactionStore.LookupEntry(faction))
+                    p->GetReputationMgr().ModifyReputation(f, float(delta));
+            };
+            if (t.form == P_PEOPLE)
+                weigh(t.faction, t.side < 0 ? -3000 : 3000);
+            else if (t.form == P_LEADER)
+                weigh(t.faction, -3000);
+            else if (t.form == P_ROAD)
+                for (People const& e : g_peoples)
+                    if (e.leader == t.from || e.leader == t.to)
+                        weigh(e.faction, 2000);
         }
-        if (g_sc.decisions)
-            AskChoice(p, s, done, objective);
+        // half way the villain crosses the hero's path, in writing
+        if (!ended && !t.met && !t.letter.empty() && t.villain && s.actNo >= n / 2 + 1)
+        {
+            t.met = true;
+            t.veiled = false;
+            PostLetter(p, t.villain, t.form == P_LEADER ? "To an enemy" : "To " + std::string(p->GetName()), t.letter, 120);
+        }
+        // and when enough of his own have fallen, the trouble reaches the whole land
+        if (!ended && !t.arced && t.form != P_ROAD && s.actNo > n / 2 && t.slain >= 8 && ArcMayBegin(p, t.villain))
+            t.arced = true;
+        bool const turn = t.form == P_PEOPLE && !t.turned && !ended && s.actNo > n / 2;
+        if (turn)
+            t.turned = true;
+        if (g_sc.decisions || turn)
+            AskChoice(p, s, done, objective, false, teller, turn ? 1 : ended && t.villain && t.form != P_ROAD ? 2 : 0);
         else
             PlanSaga(p, s);
         SaveSaga(p->GetGUID().GetCounter(), s);
     }
 
-    bool SagaChoose(Player* p, uint32 which)
+    // A choice is made, one of the two ways or the hero's own: standing, memory, and what comes of it.
+    bool SagaSettle(Player* p, Saga& s, std::string const& chose, std::string const& other, std::string const& favour, std::string const& spurned,
+                    std::string const& follows, uint32 way)
     {
-        Saga& s = g_sagas[p->GetGUID().GetCounter()];
-        if (s.question.empty() || (which != 1 && which != 2))
-            return false;
-        std::string chose = which == 1 ? s.optA : s.optB, other = which == 1 ? s.optB : s.optA;
-        std::string favour = which == 1 ? s.factionA : s.factionB, spurned = which == 1 ? s.factionB : s.factionA;
+        Plot& t = s.plot;
         s.decisions += "\n" + AskOf(s.question).substr(0, 160) + " - chose: " + chose + " (not: " + other + ")";
-        if (uint32 f = FactionNamed(favour); f && g_sc.decisionRep)
-            p->GetReputationMgr().ModifyReputation(sFactionStore.LookupEntry(f), float(g_sc.decisionRep));
-        if (uint32 f = FactionNamed(spurned); f && g_sc.decisionRep && !Lower(spurned).empty() && Lower(spurned) != Lower(favour))
-            p->GetReputationMgr().ModifyReputation(sFactionStore.LookupEntry(f), -float(g_sc.decisionRep) / 2.0f);
-        CoaChatBridge::Record(p, 0, std::string(p->GetName()) + " chose to " + Lower(chose) + " rather than " + Lower(other) + ".", 6);
+        int32 const w = ChoiceWeight(t);
+        bool const turning = t.weight != 0;
+        uint32 up = FactionNamed(favour), down = FactionNamed(spurned);
+        if (turning)
+        {
+            t.side = way == 2 ? -1 : 1;
+            up = t.side > 0 ? t.faction : 0;
+            down = t.side < 0 ? t.faction : 0;
+        }
+        if (up && w)
+            p->GetReputationMgr().ModifyReputation(sFactionStore.LookupEntry(up), float(w));
+        if (down && w && down != up)
+            p->GetReputationMgr().ModifyReputation(sFactionStore.LookupEntry(down), -float(w));
+        CoaChatBridge::Record(p, 0, std::string(p->GetName()) + " chose to " + Lower(chose) + " rather than " + Lower(other) + ".", turning ? 8 : 6);
         CoaChatBridge::Happened(p, "You made a choice: " + chose + ", not " + Lower(other) + ".");
+        t.weight = 0;
         s.question.clear();
         s.optA.clear();
         s.optB.clear();
         Whisper(p, "PJ\tDECIDED");
+        Follow(p, Lower(follows), down ? down : t.faction, chose);   // before a new saga begins: it is this one's foes that come
         PlanSaga(p, s);
-        EventRevenge(p, chose);
         SaveSaga(p->GetGUID().GetCounter(), s);
         return true;
+    }
+
+    bool SagaChoose(Player* p, uint32 which)
+    {
+        Saga& s = g_sagas[p->GetGUID().GetCounter()];
+        if (s.question.empty() || s.deciding || (which != 1 && which != 2))
+            return false;
+        bool const a = which == 1;
+        std::string const chose = a ? s.optA : s.optB, other = a ? s.optB : s.optA, favour = a ? s.factionA : s.factionB,
+                          spurned = a ? s.factionB : s.factionA, follows = a ? s.plot.consA : s.plot.consB;
+        return SagaSettle(p, s, chose, other, favour, spurned, follows, which);
     }
 
     bool SagaOn() { return g_sc.on; }
@@ -3142,7 +3726,9 @@ namespace
         SaveSaga(owner, it->second);
     }
 
+#include "PersonalStage.inc"
 #include "PersonalEvents.inc"
+#include "PersonalWorld.inc"
 
     void Save(ObjectGuid::LowType guid, JPlayer const& jp)
     {
@@ -3237,6 +3823,7 @@ namespace
         {
             jp.state = S_ACTIVE;
             RescueTalk(q);
+            StageLoad(guid, q);
             Apply(p, q);
         }
         else
@@ -3291,6 +3878,7 @@ namespace
             q.side = true;
             q.offeredAt = GameTime::GetGameTime().count();
             real->second.sides.push_back(q);
+            PersonalJourney_TextLog(p, "favour from " + jp.pGiverName, q.title + "\n" + q.text + "\nObjective: " + q.objective + "\nDone: " + q.done);
             Apply(p, real->second.sides.back());
             ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + jp.pGiverName + " asks a favour of you.");
             return;
@@ -3627,6 +4215,13 @@ namespace
                 q.count = t && t->GetMaxStackSize() >= 5 ? Rand(5, 10) : Rand(1, 2);
             }
         }
+        if (c.set.kind && (q.type == J_KILL || q.type == J_BOUNTY))
+        {
+            q.set = c.set;
+            q.target = c.set.kind == 2 ? CreditVillain : CreditBand;
+            q.count = c.set.kind == 2 ? 1 : Rand(6, 10);
+            q.target2 = q.count2 = q.target3 = q.count3 = 0;
+        }
         // a number the words made up must not quarrel with the count the game shows
         if (q.type == J_KILL || q.type == J_COLLECT || q.type == J_PVP)
             q.objective = Recount(q.objective, jp.pMixed ? 0 : q.count);   // the story text may speak of "two days"
@@ -3668,6 +4263,235 @@ namespace
         if (!jp.pNoSaga)
             SagaWritten(p, jp.pRole, q.title, Clean(JsonField(text, "aftermath")), Clean(JsonField(text, "honor")));
         Offer(p, jp, q);
+    }
+
+    // ---- what the saga's own tasks are about ----------------------------------------------------------------------
+    // The kinds of creature this act is about: the villain's band, and the foe the act names; a people's soldiers where
+    // the hero stands against them.
+    std::vector<uint32> StoryFoes(Saga const& s)
+    {
+        std::vector<uint32> out;
+        Plot const& t = s.plot;
+        if (t.side < 0)
+        {
+            if (auto f = g_factionFolk.find(t.faction); f != g_factionFolk.end())
+                out.assign(f->second.begin(), f->second.begin() + std::min<size_t>(4, f->second.size()));
+            return out;
+        }
+        std::string const foe = s.acts.empty() ? "" : Lower(s.acts.front().foe);
+        if (foe.size() >= 4)
+            for (auto const& [entry, n] : g_preyCount)
+                if (n >= 3)
+                    if (std::string const name = Lower(CreatureName(entry)); name.size() >= 4 && (name == foe || foe == name + "s" || foe.find(name) != std::string::npos))
+                        out.push_back(entry);
+        if (out.empty())
+            if (Villain const* v = VillainOf(t.villain))
+                out = v->band;
+        return out;
+    }
+
+    bool InNature(uint32 entry)   // beasts and the like stand about anywhere; a people needs a reason to be there, which the words give
+    {
+        CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(entry);
+        return t && t->type == CREATURE_TYPE_BEAST;
+    }
+
+    // A band of the act's foes set out within reach, where none live; kind 0 when there is no fit ground.
+    Choice BandNearby(Player* p, Saga const& s)
+    {
+        Choice c;
+        std::vector<uint32> foes = StoryFoes(s);
+        if (foes.empty())
+            return c;
+        Prey const* at = CampSpot(p, 180.0f, 900.0f);
+        if (!at)
+            at = CampSpot(p, 180.0f, 2600.0f);
+        if (!at)
+            return c;
+        c.entry = foes.front();
+        c.name = CreatureName(c.entry);
+        c.where = PlaceOf(at->map, at->x, at->y, at->z);
+        c.set.kind = 1;
+        c.set.map = at->map; c.set.x = at->x; c.set.y = at->y; c.set.z = at->z;
+        c.set.foes = foes.size() > 3 ? std::vector<uint32>(foes.begin(), foes.begin() + 3) : foes;
+        c.set.name = c.name;
+        return c;
+    }
+
+    // One foe to end an act with: a lieutenant of the villain, the villain himself at the end of it all.
+    Choice VillainNearby(Player* p, Saga const& s, bool last)
+    {
+        Choice c;
+        Plot const& t = s.plot;
+        std::vector<uint32> foes = StoryFoes(s);
+        if (foes.empty())
+            if (Villain const* v = VillainOf(t.villain))
+                foes = v->band;
+        uint32 boss = last ? t.villain : 0;
+        bool flees = false;
+        uint32 const n = SagaLen(s);
+        if (!boss && !foes.empty())
+        {
+            // someone with a name among them; now and then the villain himself, who gets away
+            if (t.villain && t.side >= 0 && !t.veiled && s.actNo > n / 2 && Rand(1, 100) <= 45)
+            {
+                boss = t.villain;
+                flees = true;
+            }
+            else
+            {
+                std::vector<uint32> named;
+                for (Villain const& v : g_villains)
+                    if (v.entry != t.villain && std::any_of(v.band.begin(), v.band.end(), [&](uint32 b) { return std::find(foes.begin(), foes.end(), b) != foes.end(); }))
+                        named.push_back(v.entry);
+                boss = named.empty() ? foes[Rand(0, uint32(foes.size()) - 1)] : named[Rand(0, uint32(named.size()) - 1)];
+            }
+        }
+        if (!boss)
+            return c;
+        Prey const* at = CampSpot(p, 220.0f, 1300.0f);
+        if (!at)
+            at = CampSpot(p, 200.0f, 3200.0f);
+        if (!at)
+            return c;
+        if (foes.empty())
+            foes = { boss };
+        uint32 const lvl = p->GetLevel(), roll = Rand(1, 100);
+        c.entry = boss;
+        c.name = CreatureName(boss);
+        c.where = PlaceOf(at->map, at->x, at->y, at->z);
+        c.set.kind = 2;
+        c.set.map = at->map; c.set.x = at->x; c.set.y = at->y; c.set.z = at->z;
+        c.set.foes = foes.size() > 3 ? std::vector<uint32>(foes.begin(), foes.begin() + 3) : foes;
+        c.set.boss = boss;
+        c.set.flees = flees;
+        c.set.size = last ? (roll <= 20 || lvl < 10 ? 1 : lvl >= 40 && roll > 85 ? 10 : 5) : (lvl >= 12 && roll <= 25 ? 5 : 1);
+        c.set.name = c.name;
+        c.lives = c.set.size >= 10 ? "far too strong for a few: a great company is needed" : c.set.size >= 5 ? "too strong for one alone: the hero should bring companions"
+                                                                                                            : "a hard fight, but one hero can win it";
+        if (t.helped)
+            if (auto f = g_factionFolk.find(RepFaction(jpGiverEntry)); f != g_factionFolk.end() && !f->second.empty())
+                c.set.helper = f->second[Rand(0, uint32(f->second.size()) - 1)];
+        return c;
+    }
+
+    // The saga's own steps are about the saga's own foes: those who live near, else a band of them set out within reach; an
+    // act ends in a fight, and a long road begins and ends with an audience. True: someone fixed is to be sought out.
+    bool StoryTargets(Player* p, JPlayer& jp, CreatureTemplate const* gt, std::vector<Choice> (&kinds)[J_TYPES])
+    {
+        Saga const& s = g_sagas[p->GetGUID().GetCounter()];
+        if (s.acts.empty() || s.plot.form == P_OLD)
+        {
+            if (jp.pRole == 3)   // an old saga's climax too is a fight, never a letter
+            {
+                kinds[J_TALK].clear();
+                if (kinds[J_BOUNTY].empty() && kinds[J_DUNGEON].empty() && kinds[J_KILL].empty() && !s.acts.empty())
+                    if (Choice c = BandNearby(p, s); c.set.kind)
+                        kinds[J_KILL] = { c };
+                jp.pWant = !kinds[J_BOUNTY].empty() ? uint8(J_BOUNTY) : !kinds[J_DUNGEON].empty() ? uint8(J_DUNGEON) : uint8(J_KILL);
+            }
+            return false;
+        }
+        jpGiverEntry = gt->Entry;
+        Plot const& t = s.plot;
+        uint32 const n = SagaLen(s);
+        bool const last = s.actNo >= n;
+        auto audience = [&](uint32 leader)
+        {
+            Spot const* at = LeaderSpot(leader);
+            CreatureTemplate const* lt = sObjectMgr->GetCreatureTemplate(leader);
+            if (!at || !lt || leader == gt->Entry)
+                return false;
+            Choice c;
+            c.entry = leader;
+            c.name = lt->Name + (lt->SubName.empty() ? "" : " <" + lt->SubName + ">");
+            c.where = PlaceOf(at->map, at->x, at->y, at->z);
+            c.x = at->x; c.y = at->y; c.z = at->z;
+            c.map = at->map;
+            c.faraway = true;
+            for (auto& k : kinds)
+                k.clear();
+            kinds[J_TALK] = { c };
+            const_cast<CreatureTemplate*>(lt)->npcflag |= UNIT_NPC_FLAG_QUESTGIVER;
+            return true;
+        };
+        if (t.form == P_ROAD)
+        {
+            if (s.actNo == 1 && !s.written && audience(t.from))
+                return true;
+            if (last && jp.pRole == 3 && audience(t.to))
+                return true;
+        }
+        if (jp.pRole == 3)
+        {
+            jp.pWant = J_BOUNTY;
+            kinds[J_TALK].clear();
+            Villain const* v = VillainOf(t.villain);
+            auto master = std::find_if(g_bosses.begin(), g_bosses.end(), [&](Boss const& b) { return b.entry == t.villain; });
+            if (last && v && v->dungeon && master != g_bosses.end() && p->GetLevel() + 2 >= master->minLevel && p->GetLevel() <= master->maxLevel + 4 && Rand(1, 100) <= 75)
+            {
+                // into his own halls
+                Choice c;
+                c.entry = t.villain;
+                c.name = CreatureName(t.villain);
+                c.where = "the dungeon " + v->lair;
+                kinds[J_DUNGEON] = { c };
+                jp.pWant = J_DUNGEON;
+                return false;
+            }
+            if (last && t.form == P_LEADER)
+            {
+                // the head of a people stands in their own hall, as the realm has them: nobody is set out
+                Spot const* at = LeaderSpot(t.villain);
+                Choice c;
+                c.entry = t.villain;
+                c.name = CreatureName(t.villain);
+                c.where = at ? PlaceOf(at->map, at->x, at->y, at->z) : "their city";
+                c.lives = "in the middle of their own city, guarded: only a great company can do it";
+                kinds[J_BOUNTY] = { c };
+                return false;
+            }
+            Choice c = VillainNearby(p, s, last);
+            if (c.set.kind)
+                kinds[J_BOUNTY] = { c };
+            else if (!kinds[J_BOUNTY].empty() || !kinds[J_DUNGEON].empty())
+                jp.pWant = !kinds[J_BOUNTY].empty() ? uint8(J_BOUNTY) : uint8(J_DUNGEON);
+            else
+            {
+                jp.pRole = 1;   // no ground for a fight from here: the climax waits for the next one who asks
+                jp.pWant = 255;
+            }
+            if (c.set.kind || jp.pRole == 3)
+                return false;
+        }
+        // a step: the act's foes, near or set out around; to scout, to gather from them, seldom a word to carry
+        std::vector<uint32> const foes = StoryFoes(s);
+        auto ours = [&](uint32 e) { return std::find(foes.begin(), foes.end(), e) != foes.end(); };
+        std::vector<Choice> around;
+        for (Choice const& c : kinds[J_KILL])
+            if (ours(c.entry))
+                around.push_back(c);
+        std::vector<Choice> carried;
+        for (Choice const& c : kinds[J_COLLECT])
+            if (ours(c.source))
+                carried.push_back(c);
+        if (around.empty() && !foes.empty())
+            if (Choice c = BandNearby(p, s); c.set.kind)
+                around.push_back(c);
+        if (!around.empty())
+        {
+            kinds[J_KILL] = around;
+            kinds[J_COLLECT] = carried;
+            kinds[J_BOUNTY].clear();
+            kinds[J_DUNGEON].clear();
+            // the trail is mostly walked sword in hand; now and then a look ahead first
+            if (Rand(1, 100) <= 65)
+            {
+                kinds[J_TALK].clear();
+                kinds[J_EXPLORE].clear();
+            }
+        }
+        return false;
     }
 
     // Everything a task needs but the words: kind, choices, giver; the prompt for the model. Measured from g_at.
@@ -3756,9 +4580,21 @@ namespace
             if (other)
                 kinds[jp.lastType].clear();
         }
-        if (jp.pRole == 3 && jp.pWant >= J_TYPES)   // the act's climax: one strong foe, or a dungeon's master
-            jp.pWant = !kinds[J_DUNGEON].empty() && Rand(1, 100) <= 40 ? uint8(J_DUNGEON) : !kinds[J_BOUNTY].empty() ? uint8(J_BOUNTY) :
-                       !kinds[J_DUNGEON].empty() ? uint8(J_DUNGEON) : uint8(J_KILL);
+        // no postal round: one letter in four tasks at most, where anything else can be had
+        if (std::find(jp.lastTypes.begin(), jp.lastTypes.end(), uint8(J_TALK)) != jp.lastTypes.end() && !jp.pSide)
+            for (uint8 t = 0; t < J_TYPES; ++t)
+                if (t != J_TALK && t != J_PVP && !kinds[t].empty())
+                {
+                    kinds[J_TALK].clear();
+                    break;
+                }
+        bool const story = g_sc.on && !jp.pSide && (jp.pRole == 1 || jp.pRole == 3) && jp.pWant >= J_TYPES;
+        bool fixedTalk = false;
+        if (story)
+            fixedTalk = StoryTargets(p, jp, gt, kinds);
+        else if (jp.pRole == 2 && kinds[J_KILL].empty() && kinds[J_COLLECT].empty() && kinds[J_EXPLORE].empty())
+            if (Choice c = BandNearby(p, g_sagas[p->GetGUID().GetCounter()]); c.set.kind)
+                kinds[J_KILL] = { c };
         if (jp.pCraftAsked)   // a talk asked the hero to make something of their trade
         {
             std::vector<Choice> made = CraftChoices(p);
@@ -3787,6 +4623,8 @@ namespace
             for (uint8 t = 0; t < J_TYPES; ++t)
                 if (t != jp.pWant)
                     kinds[t].clear();
+        if (story)   // a battleground is an errand, never a step of the trail
+            kinds[J_PVP].clear();
         uint32 total = 0;
         for (uint8 t = 0; t < J_TYPES; ++t)
             if (!kinds[t].empty())
@@ -3806,12 +4644,12 @@ namespace
             roll -= Weight(role, t);
         }
         // now and then, and almost surely after many tasks in one zone, a journey to another land instead
-        jp.pTravel = false;
+        jp.pTravel = fixedTalk;
         // the act plays in another land: its next station begins with the road there
         if (SagaOn() && jp.pRole == 1 && jp.pWant >= J_TYPES && !jp.pSide)
         {
             Saga const& sg = g_sagas[p->GetGUID().GetCounter()];
-            if (!sg.acts.empty() && sg.acts.front().zone && sg.acts.front().zone != p->GetZoneId())
+            if (!fixedTalk && !sg.acts.empty() && sg.acts.front().zone && sg.acts.front().zone != g_at.zone)
             {
                 std::vector<Choice> road = TravelChoices(p, gt->Entry, sg.acts.front().zone);
                 if (!road.empty())
@@ -3822,7 +4660,7 @@ namespace
                 }
             }
         }
-        if (!jp.pTravel && (g_cfg.travelChance || jp.zoneStreak >= g_cfg.travelAfter) && jp.pWant >= J_TYPES && jp.pRole != 3)
+        if (!jp.pTravel && !fixedTalk && !(g_sc.on && jp.pRole == 1) && !jp.pSide && (g_cfg.travelChance || jp.zoneStreak >= g_cfg.travelAfter) && jp.pWant >= J_TYPES && jp.pRole != 3)
         {
             bool go = jp.zoneStreak >= g_cfg.travelAfter ? Rand(1, 100) <= 70 : Rand(1, 100) <= g_cfg.travelChance;
             if (go)
@@ -3849,12 +4687,16 @@ namespace
             }
         }
         jp.pCraftAsked = false;
-        jp.pMixed = type == J_KILL && kinds[J_KILL].size() >= 2 && Rand(1, 100) <= 35;
+        jp.pMixed = type == J_KILL && kinds[J_KILL].size() >= 2 && Rand(1, 100) <= 35 &&
+                    std::none_of(kinds[J_KILL].begin(), kinds[J_KILL].end(), [](Choice const& c) { return c.set.kind != 0; });
         if (jp.pMixed)   // a mixed hunt: two or three of the kinds around, all of them asked for
             kinds[J_KILL].resize(std::min<size_t>(kinds[J_KILL].size(), Rand(2, 3)));
         jp.q = JQuest();
         jp.q.type = type;
         jp.lastType = type;
+        jp.lastTypes.push_back(type);
+        while (jp.lastTypes.size() > 3)
+            jp.lastTypes.pop_front();
         jp.pGiver = gt->Entry;
         jp.pGiverName = giverName;
         jp.pGiverGuid = giverGuid;
@@ -3865,10 +4707,11 @@ namespace
         if (jp.pHeirloom && !PickHeirloom(p))
             jp.pHeirloom = false;   // nothing left that fits him: an ordinary chapter
         // now and then two ways: another kind of work beside this one (hunting and gathering the same beasts is no choice)
-        if (g_cfg.waysChance && !asked && !jp.pTravel && !jp.pMixed && !jp.pCraft && jp.pRole != 3 && !jp.pHeirloom &&
+        if (g_cfg.waysChance && !asked && !jp.pSide && !fixedTalk && !jp.pTravel && !jp.pMixed && !jp.pCraft && jp.pRole != 3 && !jp.pHeirloom &&
             (type == J_KILL || type == J_COLLECT || type == J_EXPLORE || type == J_TALK) && Rand(1, 100) <= g_cfg.waysChance)
         {
             std::vector<uint8> other;
+            if (std::none_of(jp.pChoices.begin(), jp.pChoices.end(), [](Choice const& c) { return c.set.kind != 0; }))
             for (uint8 t : { uint8(J_KILL), uint8(J_COLLECT), uint8(J_EXPLORE), uint8(J_TALK) })
                 if (t != type && !kinds[t].empty() && !((type == J_KILL && t == J_COLLECT) || (type == J_COLLECT && t == J_KILL)))
                     other.push_back(t);
@@ -4104,8 +4947,35 @@ namespace
             jp.sidesWritten.erase(gen);
             return false;
         }
-        LOG_INFO("module", "Personal Journey: {} asked {} a favour in a talk: {}", giver->GetName(), p->GetName(), ask);
+        LOG_INFO("module", "Personal Journey: {} asks {} a favour{}{}", giver->GetName(), p->GetName(), ask.empty() ? "" : " in a talk: ", ask);
         return true;
+    }
+
+    // While the saga goes on, folk of the place have troubles of their own: now and then one of them asks unasked. Chris
+    // never had a favour in two weeks - they came only out of a talk.
+    void SideChance(Player* p, JPlayer& jp)
+    {
+        time_t now = GameTime::GetGameTime().count();
+        if (!g_cfg.sideChance || jp.state != S_ACTIVE || now < jp.nextSide || SidesInUse(jp) >= g_cfg.maxSides || (jp.prep && !jp.prepReady))
+            return;
+        if (!p->IsAlive() || p->IsInCombat() || p->IsMounted() || p->GetMap()->Instanceable() || p->IsBeingTeleported())
+            return;
+        if (!jp.nextSide)
+        {
+            jp.nextSide = now + 120;   // not the moment the hero arrives
+            return;
+        }
+        jp.nextSide = now + 60;
+        if (Rand(1, 100) > g_cfg.sideChance)
+            return;
+        Creature* who = FindGiver(p, jp.q.giver, jp.recentGivers);
+        if (!who || who->GetEntry() == jp.q.ender || who->GetEntry() == jp.q.giver)
+            return;
+        if (StartSide(p, jp, who, 255, ""))
+        {
+            jp.nextSide = now + g_cfg.sideMinutes * MINUTE;
+            jp.recentGivers.push_back(who->GetEntry());
+        }
     }
 
     // the task prompt in pPrompt goes to the model; its answer comes back to Finish
@@ -4363,6 +5233,9 @@ namespace
     {
         SagaUpdate();
         EventUpdate();
+        StageUpdate();
+        WorldUpdate();
+        SkyUpdate();
         static uint32 titleTick = 0;
         if (++titleTick % 5 == 0)
             TitleUpdate();
@@ -4437,6 +5310,8 @@ namespace
             }
             if (jp.state == S_ACTIVE)
                 EventChance(p, jp);
+            SagaSurround(p, jp);
+            SideChance(p, jp);
             for (size_t i = jp.sides.size(); i-- > 0;)   // a favour not taken lapses like any offer
                 if (!jp.sides[i].taken && now - jp.sides[i].offeredAt > time_t(g_cfg.offerSeconds))
                 {
@@ -4625,6 +5500,9 @@ namespace
                     pa.lone = kin < 2 && !pa.elite;
                 }
         }
+        LoadVillains();
+        LoadWorld();
+        LoadSmartSpells();
         g_loot.clear();
         if (QueryResult r = WorldDatabase.Query(
                 "SELECT clt.`Entry`, clt.`Item` FROM `creature_loot_template` clt JOIN `item_template` it ON it.`entry` = clt.`Item` "
@@ -4780,6 +5658,10 @@ namespace
         g_sc.actTasks = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("PersonalJourney.Saga.ActTasks", 5), 2, 15);
         g_sc.decisions = sConfigMgr->GetOption<bool>("PersonalJourney.Saga.Choices", true);
         g_sc.decisionRep = sConfigMgr->GetOption<int32>("PersonalJourney.Saga.ChoiceReputation", 250);
+        g_sc.weight = std::min<uint32>(6000, sConfigMgr->GetOption<uint32>("PersonalJourney.Saga.ChoiceWeight", 600));
+        g_sc.journeys = sConfigMgr->GetOption<bool>("PersonalJourney.Saga.LongRoads", true);
+        g_cfg.sideChance = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.SideTasks.Chance", 12));
+        g_cfg.sideMinutes = sConfigMgr->GetOption<uint32>("PersonalJourney.SideTasks.Minutes", 15);
         g_sc.midChance = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("PersonalJourney.Saga.MidActChoice", 15));
         EventConfig();
         g_cfg.heirloomEvery = sConfigMgr->GetOption<uint32>("PersonalJourney.HeirloomEvery", 12);
@@ -5049,7 +5931,7 @@ public:
     PersonalJourneyPlayer() : PlayerScript("PersonalJourneyPlayer", { PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LOGOUT,
         PLAYERHOOK_ON_DELETE, PLAYERHOOK_CAN_TAKE_QUEST, PLAYERHOOK_ON_PLAYER_QUEST_ACCEPT, PLAYERHOOK_ON_QUEST_ABANDON,
         PLAYERHOOK_ON_PLAYER_COMPLETE_QUEST, PLAYERHOOK_ON_QUEST_COMPUTE_EXP, PLAYERHOOK_ON_CREATURE_KILL,
-        PLAYERHOOK_ON_TEXT_EMOTE }) { }
+        PLAYERHOOK_ON_PVP_KILL, PLAYERHOOK_ON_TEXT_EMOTE }) { }
 
     void OnPlayerCreatureKill(Player* killer, Creature* killed) override
     {
@@ -5122,6 +6004,8 @@ public:
         CharacterDatabase.Execute("DELETE FROM `character_personal_journey_saga` WHERE `guid` = {}", guid.GetCounter());
         CharacterDatabase.Execute("DELETE FROM `character_personal_journey_story` WHERE `guid` = {}", guid.GetCounter());
         CharacterDatabase.Execute("DELETE FROM `character_personal_journey_side` WHERE `guid` = {}", guid.GetCounter());
+        CharacterDatabase.Execute("DELETE FROM `character_personal_journey_plot` WHERE `guid` = {}", guid.GetCounter());
+        CharacterDatabase.Execute("DELETE FROM `character_personal_journey_placed` WHERE `guid` = {}", guid.GetCounter());
     }
 
     bool OnPlayerCanTakeQuest(Player const* player, Quest const* quest) override
@@ -5240,6 +6124,38 @@ public:
         }
         JPlayer& jp = it->second;
         ++jp.finished;
+        if (g_sc.on)   // what was really done, in the realm's own words
+        {
+            JQuest const& q = jp.q;
+            Plot& t = g_sagas[player->GetGUID().GetCounter()].plot;
+            CreatureTemplate const* gt = sObjectMgr->GetCreatureTemplate(q.giver);
+            std::string const whom = !q.giverName.empty() ? q.giverName : gt ? gt->Name : std::string("someone");
+            std::string const here = AreaName(player->GetZoneId());
+            std::string what;
+            auto slew = [&](uint32 e, uint32 n) { return n && e ? std::to_string(n) + " " + CreatureName(e) : std::string(); };
+            switch (q.type)
+            {
+                case J_TALK: what = "carried word from " + whom + " to " + CreatureName(q.ender) + " in " + here; break;
+                case J_KILL: what = "fought and slew " + (q.set.kind ? std::to_string(q.count) + " of the " + q.set.name : slew(q.target, q.count) +
+                                    (q.target2 ? ", " + slew(q.target2, q.count2) : "") + (q.target3 ? ", " + slew(q.target3, q.count3) : "")) + " for " + whom + " in " + here; break;
+                case J_COLLECT:
+                {
+                    ItemTemplate const* i = sObjectMgr->GetItemTemplate(q.target);
+                    what = "brought " + whom + " " + std::to_string(q.count) + " " + (i ? i->Name1 : "things") + " in " + here;
+                    break;
+                }
+                case J_BOUNTY: what = (q.set.flees ? "beat and drove off " : "slew ") + (q.set.kind ? q.set.name : CreatureName(q.target)) + (q.set.flees ? ", who got away," : "") +
+                                      " for " + whom + " in " + here; break;
+                case J_DUNGEON: what = "went into a dungeon and slew " + CreatureName(q.target) + " for " + whom; break;
+                case J_PVP: what = "fought on a battleground for " + whom; break;
+                default: what = "scouted for " + whom + ": " + q.objective; break;
+            }
+            AddDeed(t, what);
+            if (q.type == J_KILL || q.type == J_BOUNTY || q.type == J_DUNGEON)
+                t.slain += q.type == J_KILL ? q.count : 3;
+            if (q.type == J_BOUNTY && q.set.helper)
+                t.helped = false;   // the debt is paid
+        }
         {
             // who takes the task back tells any news: the one standing here, by their own name
             std::string teller;
@@ -5309,6 +6225,50 @@ public:
     }
 };
 
+// A story foe's spells are as strong as he is now, not as he was made; town guards do not cut a whole raid down in ten
+// seconds; and one who is to get away does not die of the last blow. Map threads: reads only.
+class PersonalJourneyFoes : public UnitScript
+{
+public:
+    PersonalJourneyFoes() : UnitScript("PersonalJourneyFoes", true, { UNITHOOK_ON_DAMAGE, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN,
+                                                                      UNITHOOK_MODIFY_PERIODIC_DAMAGE_AURAS_TICK }) { }
+
+    static bool Find(Unit const* u, StoryFoe& f)
+    {
+        if (!g_storyFoeCount.load(std::memory_order_relaxed) || !u || !u->IsCreature())
+            return false;
+        std::shared_lock lock(g_foeLock);
+        auto it = g_storyFoes.find(u->GetGUID());
+        if (it == g_storyFoes.end())
+            return false;
+        f = it->second;
+        return true;
+    }
+
+    void ModifySpellDamageTaken(Unit*, Unit* attacker, int32& damage, SpellInfo const*) override
+    {
+        if (StoryFoe f; damage > 0 && Find(attacker, f))
+            damage = std::max<int32>(1, int32(damage * f.spell));
+    }
+
+    void ModifyPeriodicDamageAurasTick(Unit*, Unit* attacker, uint32& damage, SpellInfo const*) override
+    {
+        if (StoryFoe f; damage > 0 && Find(attacker, f))
+            damage = std::max<uint32>(1, uint32(damage * f.spell));
+    }
+
+    void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
+    {
+        StoryFoe f;
+        if (!damage || !Find(victim, f))
+            return;
+        if (attacker && attacker->IsCreature() && !attacker->GetCharmerOrOwnerPlayerOrPlayerItself())
+            damage = std::max<uint32>(1, uint32(damage * f.guard));
+        if (f.flees && damage >= victim->GetHealth())
+            damage = victim->GetHealth() > 1 ? victim->GetHealth() - 1 : 0;
+    }
+};
+
 class PersonalJourneyCommand : public CommandScript
 {
 public:
@@ -5330,6 +6290,9 @@ public:
             { "renown", HandleRenown, SEC_PLAYER, Console::No },
             { "saga",   HandleSaga,   SEC_PLAYER, Console::No },
             { "replan", HandleReplan, SEC_PLAYER, Console::No },
+            { "answer", HandleAnswer, SEC_PLAYER, Console::No },
+            { "world",  HandleWorld,  SEC_PLAYER, Console::No },
+            { "event",  HandleEvent,  SEC_GAMEMASTER, Console::No },
         };
         static ChatCommandTable root = { { "journey", journey } };
         return root;
@@ -5514,12 +6477,14 @@ public:
             return true;
         }
         handler->SendSysMessage("|cffe6c35c[Journey]|r Saga " + std::to_string(s.no) + ": |cffffd100" + s.title + "|r. " + s.thread);
-        if (!s.villain.empty())
+        if (s.plot.veiled && s.actNo < SagaLen(s))
+            handler->SendSysMessage("|cffe6c35c[Journey]|r Who is behind it, nobody can say yet.");
+        else if (!s.villain.empty())
             handler->SendSysMessage("|cffe6c35c[Journey]|r Behind it: " + Named(p, s.villain, true) + " At stake: " + Named(p, s.stakes, true));
         if (!s.acts.empty())
         {
             Act const& a = s.acts.front();
-            handler->SendSysMessage("|cffe6c35c[Journey]|r Act " + std::to_string(s.actNo) + " of " + std::to_string(g_sc.acts) + ": " +
+            handler->SendSysMessage("|cffe6c35c[Journey]|r Act " + std::to_string(s.actNo) + " of " + std::to_string(SagaLen(s)) + ": " +
                                     a.title + " - " + Named(p, a.goal, true) + (a.where.empty() ? "" : " (" + a.where + ")"));
             if (!a.steps.empty())
                 handler->SendSysMessage("|cffe6c35c[Journey]|r The road ahead: " + Named(p, a.steps, true));
@@ -5544,6 +6509,10 @@ public:
             handler->SendSysMessage("|cffe6c35c[Journey]|r Your saga is being written right now; try again in a moment.");
             return true;
         }
+        if (!s.title.empty())
+            s.past += "\nThe saga \"" + s.title + "\" was set aside. (" + s.thread + ")";
+        for (Act const& a : s.acts)
+            ClearSky(a.zone);
         s.title.clear();
         s.thread.clear();
         s.acts.clear();
@@ -5557,6 +6526,40 @@ public:
         SaveSaga(p->GetGUID().GetCounter(), s);
         PlanSaga(p, s);
         handler->SendSysMessage("|cffe6c35c[Journey]|r A new saga is being written for you; your deeds so far stay remembered.");
+        return true;
+    }
+
+    // .journey answer <words>: the hero answers the saga's question in their own words
+    static bool HandleAnswer(ChatHandler* handler, Acore::ChatCommands::Tail words)
+    {
+        Player* p = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (!p || !g_cfg.enabled)
+            return true;
+        if (!SagaAnswer(p, std::string(words)))
+            handler->SendSysMessage("|cffe6c35c[Journey]|r There is no choice to answer right now.");
+        else
+            handler->SendSysMessage("|cffe6c35c[Journey]|r You speak, and they weigh your words ...");
+        return true;
+    }
+
+    // .journey world [begin|next|end|fall|free]: what goes on in the world; the rest for game masters
+    static bool HandleWorld(ChatHandler* handler, Optional<Acore::ChatCommands::Tail> what)
+    {
+        Player* p = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (p && g_cfg.enabled)
+            WorldCommand(handler, p, what ? Lower(std::string(*what)) : "");
+        return true;
+    }
+
+    // .journey event [raid|champion|rescue|lost|scouts|worldboss]: one of them here and now, to see it work
+    static bool HandleEvent(ChatHandler* handler, Optional<Acore::ChatCommands::Tail> what)
+    {
+        Player* p = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (!p || !g_cfg.enabled)
+            return true;
+        g_zoneNext.erase(p->GetZoneId());
+        handler->SendSysMessage(EventTry(p, "", what ? Lower(std::string(*what)) : "") ? "|cffe6c35c[Event]|r Something is coming; its words are being written."
+                                                                                      : "|cffe6c35c[Event]|r Nothing of that kind can happen here (see the log).");
         return true;
     }
 
@@ -5610,5 +6613,6 @@ void AddSC_personal_journey()
     new PersonalJourneyWorld();
     new PersonalJourneyPlayer();
     new PersonalJourneyServer();
+    new PersonalJourneyFoes();
     new PersonalJourneyCommand();
 }

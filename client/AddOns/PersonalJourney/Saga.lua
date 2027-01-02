@@ -1,5 +1,5 @@
 -- The saga's choices (an act ends, or news comes): the server sends where it comes from, the scene and both ways in
--- pieces (addon messages being short); a click answers with .journey choose 1|2. A quest giver's two ways go into
+-- pieces (addon messages being short); a click answers with .journey choose 1|2, a line of one's own with .journey answer. A quest giver's two ways go into
 -- the giver's own talk window instead (WSQ/WSNPC); the older WAY window stays for an older realm.
 local PREFIX = "PJ"
 
@@ -71,6 +71,31 @@ local function Way(n)
   return b
 end
 local a, b = Way(1), Way(2)
+
+-- or neither: the hero says it in their own words, and the realm finds what comes of that
+local own = CreateFrame("EditBox", "PersonalJourneyOwnWords", f, "InputBoxTemplate")
+own:SetHeight(22)
+own:SetWidth(W - 2 * PAD - 110)
+own:SetAutoFocus(false)
+own:SetMaxLetters(220)
+local ownHint = own:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+ownHint:SetPoint("LEFT", 2, 0)
+ownHint:SetText("... or say it in your own words")
+local say = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+say:SetWidth(90); say:SetHeight(22)
+say:SetPoint("LEFT", own, "RIGHT", 8, 0)
+say:SetText("Say it")
+local function SayIt()
+  local words = own:GetText():gsub("[\r\n|]", " "):gsub("^%s+", ""):gsub("%s+$", "")
+  if #words < 3 then return end
+  own:SetText(""); own:ClearFocus()
+  SendChatMessage(".journey answer " .. words, "SAY")
+  f:Hide()
+end
+say:SetScript("OnClick", SayIt)
+own:SetScript("OnEnterPressed", SayIt)
+own:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+own:SetScript("OnTextChanged", function(self) if self:GetText() == "" then ownHint:Show() else ownHint:Hide() end end)
 
 -- the realm's reputation preview of one way ("name~delta~rank now~rank after~in rank~rank size;..."): each faction on
 -- a line, gain green and loss red, the standing it leaves you at, and a warning when it moves you up or down a rank
@@ -149,6 +174,12 @@ local function Show(q, optA, optB, title, command, from)
     card:SetHeight(h)
     card:ClearAllPoints(); card:SetPoint("TOP", f, "TOP", 0, -y)
     y = y + h + 8
+  end
+  if command == nil then
+    own:ClearAllPoints(); own:SetPoint("TOPLEFT", f, "TOPLEFT", PAD + 8, -(y + 4)); own:Show(); say:Show()
+    y = y + 34
+  else
+    own:Hide(); say:Hide()
   end
   f:SetHeight(y + 14)
   f:Show()
@@ -248,6 +279,8 @@ ev:SetScript("OnEvent", function(_, _, prefix, msg, _, sender)
     -- whole options came in pieces; an older realm sends only the short ones here
     Show(question, wayA ~= "" and wayA or optA, wayB ~= "" and wayB or optB, nil, nil, from)
     question, wayA, wayB, from, repA, repB = "", "", "", "", "", ""
+  elseif msg:match("^REPLY\t") then
+    Voice(msg:match("^REPLY\t(.*)$"), nil, nil)
   elseif msg == "DECIDED" then
     if f.command ~= ".journey way" then f:Hide() end
   end

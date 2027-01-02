@@ -6,8 +6,8 @@
     // language model chooses what fits the story and writes the words. Only while the hero has a task in hand and the
     // next is already written, so an event never stands in the story's way.
 
-    enum EvType : uint8 { E_RAID = 0, E_CHAMPION, E_RESCUE, E_LOST, E_FEAST, E_WORLDBOSS, E_TYPES };
-    char const* const EvTypeName[E_TYPES] = { "raid", "champion", "rescue", "lost", "feast", "worldboss" };
+    enum EvType : uint8 { E_RAID = 0, E_CHAMPION, E_RESCUE, E_LOST, E_FEAST, E_WORLDBOSS, E_SCOUTS, E_FREE, E_TYPES };   // E_FREE: a place a foe holds (PersonalWorld.inc)
+    char const* const EvTypeName[E_TYPES] = { "raid", "champion", "rescue", "lost", "feast", "worldboss", "scouts", "free" };
     constexpr uint32 CreditDeed = 9909901;   // a foe of the event slain (the quest counts them)
     constexpr uint32 CreditGoal = 9909902;   // the event's goal: its leader slain, the captive or traveller reached, a dance
 
@@ -18,14 +18,15 @@
         uint32 playerCooldown = 2700; // seconds between two events around one hero
         uint32 zoneCooldown = 1800;   // and in one zone
         uint32 first = 9909001, shells = 30;
-        uint32 maxFoes = 24;          // all waves together, at most
+        uint32 maxFoes = 24;          // (an older setting, kept for who set it)
+        uint32 raidSize = 40;         // a raid's waves together, at most; it grows with the guards and heroes there
         uint32 minutes = 25;          // an event ends after this long, done or not
         uint32 peace = 3600;          // a place cleared stays peaceful this long
         uint32 revenge = 50;          // percent: a choice in the saga brings its foes down on the hero's village
         uint32 worldBoss = 10;        // percent of a max-level hero's events that may be a world boss abroad
     } g_ec;
 
-    struct Group { std::string key; std::vector<uint32> entries; uint32 count = 0; float x = 0, y = 0, z = 0; uint32 faction = 0, family = 0; bool wild = false; };
+    struct Group { bool sent = false; uint32 leader = 0; std::string key; std::vector<uint32> entries; uint32 count = 0; float x = 0, y = 0, z = 0; uint32 faction = 0, family = 0; bool wild = false; };
 
     struct Event
     {
@@ -46,8 +47,16 @@
         time_t until = 0;
         std::set<ObjectGuid::LowType> members, rewarded;
         ObjectGuid::LowType hero = 0;
+        uint8 level = 1;
+        bool arc = false;              // part of the trouble that grows over the land
+        uint32 hold = 0;               // the place it is about, when a foe holds it
+        uint32 slain = 0;
+        time_t nextWave = 0;
+        std::set<ObjectGuid::LowType> helped;   // who took part, for the thanks
     };
     std::map<uint32, Event> g_events;            // world thread
+    struct PendingRaid { time_t at; ObjectGuid::LowType hero; std::string why; Group group; bool arc; };
+    std::vector<PendingRaid> g_pendingRaids;
     uint32 g_nextEvent = 1, g_nextEvShell = 0;
     std::unordered_map<uint32, time_t> g_zoneNext;
     std::unordered_map<ObjectGuid::LowType, time_t> g_heroNext;
@@ -55,7 +64,7 @@
     std::mutex g_evLock;
     std::vector<EvText> g_evTexts;
 
-    std::string const EventSchema = R"({"type":"object","properties":{"type":{"type":"string","enum":["raid","champion","rescue","lost","feast","worldboss"]},)"
+    std::string const EventSchema = R"({"type":"object","properties":{"type":{"type":"string","enum":["raid","champion","rescue","lost","worldboss","scouts"]},)"
         R"("foe":{"type":"string"},"alert":{"type":"string"},"title":{"type":"string"},"text":{"type":"string"},)"
         R"("objective":{"type":"string"},"done":{"type":"string"}},"required":["type","alert","title","text","objective","done"]})";
 
@@ -73,9 +82,10 @@
             ZoneOrSort = int32(e.zone);
             RewardMoney = money;
             RequiredNpcOrGoCount[0] = e.need;
-            RequiredNpcOrGoCount[1] = 1;
+            RequiredNpcOrGo[1] = e.type == E_SCOUTS ? 0 : int32(CreditGoal);   // scouts have no leader to slay
+            RequiredNpcOrGoCount[1] = e.type == E_SCOUTS ? 0 : 1;
             ObjectiveText[0] = e.need ? (e.foeName.empty() ? std::string("Foes driven off") : e.foeName + " driven off") : "";
-            ObjectiveText[1] = e.type == E_RAID ? "Their leader slain" : e.type == E_CHAMPION || e.type == E_WORLDBOSS ? e.foeName + " slain" :
+            ObjectiveText[1] = e.type == E_SCOUTS ? "" : e.type == E_FREE ? "Their captain slain" : e.type == E_RAID ? "Their leader slain" : e.type == E_CHAMPION || e.type == E_WORLDBOSS ? e.foeName + " slain" :
                                e.type == E_RESCUE ? "The captive freed" : e.type == E_LOST ? "The traveller found" : "Danced with the folk";
             for (uint32 i = 0; i < QUEST_REPUTATIONS_COUNT; ++i)
             {
@@ -86,7 +96,7 @@
             if (e.repFaction)
             {
                 RewardFactionId[0] = e.repFaction;
-                RewardFactionValueId[0] = e.type == E_FEAST || e.type == E_LOST ? 4 : 5;
+                RewardFactionValueId[0] = e.type == E_LOST || e.type == E_SCOUTS ? 4 : 5;
             }
         }
     };
@@ -123,24 +133,12 @@
         return first.size() >= 3 ? first : n;
     }
 
-    Position Ground(Map* m, float x, float y, float z)
-    {
-        float h = m->GetHeight(PHASEMASK_NORMAL, x, y, z + 10.0f, true, 50.0f);
-        // nothing near the guess (a slope, a cliff): the first ground from well above, else the bare land
-        if (h <= INVALID_HEIGHT)
-            h = m->GetHeight(PHASEMASK_NORMAL, x, y, z + 150.0f, true, 400.0f);
-        if (h <= INVALID_HEIGHT)
-            h = m->GetGridHeight(x, y);
-        return Position(x, y, h > INVALID_HEIGHT ? h + 0.5f : z, 0.0f);
-    }
-
     TempSummon* Summon(Map* m, uint32 entry, float x, float y, float z, uint32 seconds)
     {
-        Position at = Ground(m, x, y, z);
+        Position at(x, y, z, 0.0f);   // looked at before (OpenGround, FindOpen, BesideOf)
         TempSummon* s = m->SummonCreature(entry, at, nullptr, seconds * IN_MILLISECONDS);
-        // a dungeon boss's own script counts on its dungeon; out here he fights with his spells, plainly
-        if (s && (s->GetCreatureTemplate()->ScriptID || !s->GetCreatureTemplate()->AIName.empty()) && !s->IsImmuneToAll())
-            s->AIM_Initialize(new CombatAI(s));
+        if (s)
+            PlainFight(s);
         return s;
     }
 
@@ -170,22 +168,23 @@
         return o.str();
     }
 
-    // a foe of the event; a peaceful beast called up for it is roused, or it would never come at anyone
-    TempSummon* Foe(Event const& e, Map* m, uint32 entry, float x, float y, float z, uint32 seconds)
+    // a foe of the event, made for the strongest hero there: 0 ordinary, 1 hard, 5 for a group
+    TempSummon* Foe(Event const& e, Map* m, uint32 entry, Position const& at, uint32 seconds, uint32 size = 0)
     {
-        TempSummon* s = Summon(m, entry, x, y, z, seconds);
-        if (s && e.wild)
-        {
-            s->SetFaction(FACTION_MONSTER);
-            s->SetReactState(REACT_AGGRESSIVE);
-        }
-        return s;
+        return PutFoe(m, entry, at, seconds, uint8(std::min<uint32>(e.level + (size >= 5 ? 2 : size ? 1 : 0), 63)), int32(size));
     }
 
     // the strongest of a band that may lead it: a named elite or rare of the same people, near the hero's strength -
     // a dungeon's boss too (he keeps his loot; a hard fight earns it)
     uint32 LeaderFor(Group const& g, uint8 level)
     {
+        // a band that is some villain's own is led by him or one like him (VanCleef the Defias, though his name does not say so)
+        std::vector<uint32> named;
+        for (Villain const& v : g_villains)
+            if (std::any_of(v.band.begin(), v.band.end(), [&g](uint32 b) { return std::find(g.entries.begin(), g.entries.end(), b) != g.entries.end(); }))
+                named.push_back(v.entry);
+        if (!named.empty())
+            return named[Rand(0, uint32(named.size()) - 1)];
         std::string key = Lower(g.key);
         uint32 best = 0, bestLevel = 0;
         for (auto const& [entry, t] : *sObjectMgr->GetCreatureTemplates())
@@ -206,19 +205,23 @@
         return best;
     }
 
-    // a great beast or dragon of the open world for a hero of the highest levels (Azuregos, Kazzak, the green dragons)
+    // One of the mighty abroad: the world's own (Azuregos, Kazzak, the green dragons, Kruul) or a dungeon's master out of
+    // his halls. He comes as strong as a group of the hero's level can bear: nobody has to be 55 for it.
     uint32 WorldBossFor(uint8 level)
     {
+        static std::vector<uint32> const great = { 6109, 12397, 14887, 14888, 14889, 14890, 18338, 412, 448 };
         std::vector<uint32> can;
-        for (auto const& [entry, t] : *sObjectMgr->GetCreatureTemplates())
-            if (t.rank == CREATURE_ELITE_WORLDBOSS && t.minlevel <= uint32(level) + 3 && t.maxlevel + 3 >= level && t.type != CREATURE_TYPE_CRITTER &&
-                !(t.flags_extra & CREATURE_FLAG_EXTRA_TRIGGER) && t.Name.find("Trigger") == std::string::npos)
-                can.push_back(entry);
+        for (uint32 e : great)
+            if (sObjectMgr->GetCreatureTemplate(e))
+                can.push_back(e);
+        for (Boss const& b : g_bosses)
+            if (level + 6 >= b.minLevel && level <= b.maxLevel + 10)
+                can.push_back(b.entry);
         return can.empty() ? 0 : can[Rand(0, can.size() - 1)];
     }
 
     // what lives around the hero, what friendly folk stand near, where the village is
-    struct Survey { std::vector<Group> groups; float tx = 0, ty = 0, tz = 0; uint32 townFolk = 0, townFaction = 0;
+    struct Survey { std::vector<Group> groups; float tx = 0, ty = 0, tz = 0; uint32 townFolk = 0, townFaction = 0, guardsThere = 0;
                     std::vector<uint32> citizens, guards; std::string place; };
 
     Survey Look(Player* p)
@@ -230,6 +233,7 @@
         Cell::VisitObjects(p, searcher, 250.0f);
         std::map<std::string, Group> bands;
         std::map<uint32, uint32> factions;
+        std::vector<Creature*> square;
         for (Unit* u : units)
         {
             Creature* c = u->ToCreature();
@@ -255,6 +259,8 @@
             }
             else if (t->type == CREATURE_TYPE_HUMANOID && c->IsFriendlyTo(p) && !LiesDead(c))
             {
+                if (c->IsGuard() || HasAny(Lower(t->Name), { "guard", "mountaineer", "sentinel", "grunt", "deathguard", "defender", "militia", "brave" }))
+                    ++s.guardsThere;
                 bool service = c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) || c->HasNpcFlag(UNIT_NPC_FLAG_VENDOR_MASK) ||
                                c->HasNpcFlag(UNIT_NPC_FLAG_INNKEEPER) || c->HasNpcFlag(UNIT_NPC_FLAG_FLIGHTMASTER) ||
                                c->HasNpcFlag(UNIT_NPC_FLAG_TRAINER);
@@ -265,6 +271,7 @@
                     s.ty += c->GetPositionY();
                     s.tz += c->GetPositionZ();
                     ++s.townFolk;
+                    square.push_back(c);
                     if (uint32 f = RepFactionOf(c))
                         ++factions[f];
                 }
@@ -290,6 +297,22 @@
             s.tx /= s.townFolk;
             s.ty /= s.townFolk;
             s.tz /= s.townFolk;
+            // the middle of them may be inside a house or in a pond: the one of them nearest to it stands on real ground
+            Creature* mid = nullptr;
+            float bestOpen = 1e9f;
+            for (Creature* c : square)
+            {
+                float z, d = std::hypot(c->GetPositionX() - s.tx, c->GetPositionY() - s.ty);
+                if (!OpenGround(p->GetMap(), c->GetPositionX(), c->GetPositionY(), c->GetPositionZ(), z, 4.0f))
+                    d += 200.0f;
+                if (d < bestOpen) { bestOpen = d; mid = c; }
+            }
+            if (mid)
+            {
+                s.tx = mid->GetPositionX();
+                s.ty = mid->GetPositionY();
+                s.tz = mid->GetPositionZ();
+            }
             uint32 most = 0;
             for (auto const& [f, n] : factions)
                 if (n > most)
@@ -331,7 +354,10 @@
     }
 
     // Plan an event around the hero: what is possible here, for the model to choose from and put in words.
-    bool EventTry(Player* p, std::string const& foeHint)
+    std::vector<uint32> StoryFoes(Saga const& s);
+    bool InNature(uint32 entry);
+    std::unordered_map<ObjectGuid::LowType, std::deque<uint8>> g_lastEvents;   // what came last, so that something else comes next
+    bool EventTry(Player* p, std::string const& foeHint, std::string const& force = "", Group const* sent = nullptr, bool arc = false)
     {
         if (!g_ec.on || !p || !p->IsInWorld() || p->GetMap()->Instanceable() || p->InBattleground())
             return false;
@@ -353,32 +379,69 @@
             return false;
         }
         Survey s = Look(p);
+        ObjectGuid::LowType const me = p->GetGUID().GetCounter();
+        // not only who lives here: those the story sends - the band of the hero's own villain - may come from afar
+        if (sent)
+            s.groups = { *sent };
+        else if (Saga const& sg = g_sagas[me]; !sg.acts.empty() && !sg.plot.veiled)
+            if (std::vector<uint32> f = StoryFoes(sg); !f.empty())
+            {
+                Group g;
+                g.sent = true;
+                g.entries = f.size() > 4 ? std::vector<uint32>(f.begin(), f.begin() + 4) : f;
+                g.key = CreatureName(f.front());
+                if (size_t sp = g.key.find(' '); sp != std::string::npos && !InNature(f.front()))
+                    g.key = g.key.substr(0, sp);
+                g.count = 12;
+                CreatureTemplate const* ft = sObjectMgr->GetCreatureTemplate(f.front());
+                g.faction = ft ? ft->faction : 0;
+                float const a = float(Rand(0, 628)) / 100.0f;   // from somewhere beyond the hills
+                g.x = p->GetPositionX() + std::cos(a) * 300.0f;
+                g.y = p->GetPositionY() + std::sin(a) * 300.0f;
+                g.z = p->GetPositionZ();
+                if (std::none_of(s.groups.begin(), s.groups.end(), [&g](Group const& o) { return Lower(o.key) == Lower(g.key); }))
+                    s.groups.push_back(g);
+            }
         std::vector<std::string> can;
         if (!s.groups.empty() && s.townFolk)
             can.push_back("raid");
         if (!s.groups.empty())
         {
             can.push_back("champion");
+            can.push_back("scouts");
             if (!s.citizens.empty())
                 can.push_back("rescue");
         }
         if (!s.citizens.empty())
             can.push_back("lost");
-        if (s.townFolk && !s.citizens.empty())
-            can.push_back("feast");
-        uint32 boss = p->GetLevel() >= 55 && foeHint.empty() && Rand(1, 100) <= g_ec.worldBoss ? WorldBossFor(p->GetLevel()) : 0;
+        uint32 boss = force == "worldboss" || (force.empty() && p->GetLevel() >= 10 && foeHint.empty() && Rand(1, 100) <= g_ec.worldBoss) ? WorldBossFor(p->GetLevel()) : 0;
         if (boss)
-            can.push_back("worldboss");
+            can = { "worldboss" };   // seldom enough: when he comes, he comes
         LOG_INFO("module", "Personal Journey: event roll for {} in {}: {} kinds of foe, {} townsfolk, village {}; possible: {}.",
                  p->GetName(), zone ? zone->area_name[0] : "?", s.groups.size(), s.citizens.size(), s.townFolk ? "yes" : "no",
                  can.empty() ? std::string("nothing") : std::to_string(can.size()));
         if (can.empty())
             return false;
-        if (!foeHint.empty())   // a choice's consequence: the foes come for the village
+        if (!foeHint.empty() && force.empty())   // a choice's consequence: the foes come for the village
         {
             if (std::find(can.begin(), can.end(), "raid") == can.end())
                 return false;
             can = { "raid" };
+        }
+        if (!force.empty())
+        {
+            if (std::find(can.begin(), can.end(), force) == can.end())
+                return false;
+            can = { force };
+        }
+        else if (can.size() > 1)   // what came the last two times waits
+        {
+            std::vector<std::string> other;
+            for (std::string const& c : can)
+                if (std::none_of(g_lastEvents[me].begin(), g_lastEvents[me].end(), [&c](uint8 k) { return c == EvTypeName[k]; }))
+                    other.push_back(c);
+            if (!other.empty())
+                can = other;
         }
         Event e;
         e.id = g_nextEvent++;
@@ -393,6 +456,7 @@
         e.cz = s.townFolk ? s.tz : p->GetPositionZ();
         e.repFaction = s.townFaction;
         e.leader = boss;
+        e.arc = arc;
         std::ostringstream o;
         o << "You are the storyteller of a living World of Warcraft world. Something is about to happen near " << s.place << " ("
           << AreaName(p->GetZoneId()) << "), where " << p->GetName() << ", " << HeroLine(p) << ", is" << (s.townFolk ? ", by the village" : " in the wilds")
@@ -403,7 +467,7 @@
         {
             o << "Creatures that roam here:";
             for (Group const& g : s.groups)
-                o << " " << g.key << " (" << (g.family ? "beasts, " : "") << g.count << " seen);";
+                o << " " << g.key << " (" << (g.family ? "beasts, " : "") << (g.sent ? "come from elsewhere, and belong to the hero's saga" : std::to_string(g.count) + " seen") << ");";
             o << "\n";
         }
         Saga const& saga = g_sagas[p->GetGUID().GetCounter()];
@@ -418,15 +482,17 @@
                 for (std::string w; words >> w && !here;)
                     here = w.size() >= 4 && sagaFoe.find(w.size() >= 5 ? w.substr(0, w.size() - 1) : w) != std::string::npos;
             }
-            o << "The hero's saga now: \"" << saga.acts.front().title << "\" - " << saga.acts.front().goal;
+            o << "The hero's saga now: \"" << saga.title << "\", its villain " << (saga.plot.veiled ? std::string("not known yet: never name them") : saga.villain.substr(0, 200))
+              << "; the act \"" << saga.acts.front().title << "\" - " << saga.acts.front().goal;
             if (here)
                 o << " (foe: " << saga.acts.front().foe << ")";
             o << ".\n";
         }
         if (!foeHint.empty())
-            o << "It is revenge: the hero has just made a choice (" << foeHint << "), and the foes strike back at the village.\n";
-        o << "What can happen here (choose one that fits the place and the story; a surprise is good). Give it a reason of"
-             " its own that fits this land, the season and the story; invent one freely:\n";
+            o << (arc ? "It is part of the great trouble over this land (" : "It comes of this (") << foeHint << "). Tell it as what follows from that.\n";
+        o << "What can happen here (choose one that fits the place and the story). Its cause must be plain and close at hand:"
+             " what these very creatures want here (food, land, plunder, revenge, orders), or the hero's saga if its own band comes. No far-off powers, no"
+             " curses or relics nobody has heard of, and never a foe that has nothing to do with the one who is said to send it:\n";
         for (std::string const& c : can)
             o << "- " << c << (c == "raid" ? ": a band of the creatures above attacks the village in waves, and at the end their leader comes"
                              : c == "champion" ? ": a strong champion of one of the bands above has come, to be hunted down"
@@ -434,9 +500,9 @@
                              : c == "lost" ? ": a traveller is lost in the wilds nearby and must be found"
                              : c == "worldboss" ? std::string(": a mighty one of legend, ") + sObjectMgr->GetCreatureTemplate(boss)->Name +
                                                   ", has come to this land - a fight for every hero around"
-                             : ": the folk of the village celebrate something - a feast, a wedding, a harvest - and the passers-by are"
-                               " asked to dance with them") << "\n";
-        o << "Reply with one JSON object: type (one of the above), foe (for raid, champion, rescue: the name of one band from the"
+                             : ": a small party of one of the bands above has been seen outside, spying out the village; whoever is near is asked to cut"
+                               " them down before they report back - or the whole band will come") << "\n";
+        o << "Reply with one JSON object: type (one of the above), foe (for raid, champion, rescue, scouts: the name of one band from the"
              " list, exactly, and the very creatures your title and text tell of; beasts are a pack, a nest or a brood, their leader a great one of their kind, and a captive of theirs"
              " is someone trapped or cornered by them), alert (what everyone sees flash on the screen: at most eight words, like a herald's cry), title"
              " (a quest title), text (two or three sentences: what is happening and why, in the voice of the world, no game terms),"
@@ -444,6 +510,8 @@
         e.until = GameTime::GetGameTime().count() + 120;   // the words must come back within two minutes
         uint32 id = e.id;
         g_events[id] = e;
+        e.level = p->GetLevel();
+        g_events[id].level = e.level;
         g_zoneNext[e.zone] = GameTime::GetGameTime().count() + g_ec.zoneCooldown;
         g_heroNext[e.hero] = GameTime::GetGameTime().count() + g_ec.playerCooldown;
         g_evSurvey[id] = s;   // kept for the answer
@@ -461,6 +529,8 @@
                  foeHint.empty() ? "by chance" : "revenge");
         return true;
     }
+
+    bool Journeying(Player const* p);
 
     void Alert(Event const& e, std::string const& text, bool members)
     {
@@ -483,7 +553,8 @@
         auto wma = g_mapArea.find(e.zone);
         if (wma == g_mapArea.end())
             return;
-        float x = e.type == E_RESCUE || e.type == E_LOST ? e.sx : e.cx, y = e.type == E_RESCUE || e.type == E_LOST ? e.sy : e.cy;
+        bool const out = e.type == E_RESCUE || e.type == E_LOST || e.type == E_SCOUTS || e.type == E_CHAMPION;
+        float x = out ? e.sx : e.cx, y = out ? e.sy : e.cy;
         float r = e.type == E_LOST ? 60.0f : 35.0f;   // a lost one is only roughly known
         QuestPOI poi(0, 1, e.map, wma->second, 0, 0, 3);
         poi.points = { { int32(x - r), int32(y - r) }, { int32(x + r), int32(y - r) }, { int32(x + r), int32(y + r) }, { int32(x - r), int32(y + r) } };
@@ -543,6 +614,8 @@
         for (Group const& g : s.groups)
             if (!band && mentions(Lower(e.title + " " + e.text + " " + e.objective), g))
                 band = &g;
+        if (!band && s.groups.size() == 1 && s.groups.front().sent)   // they come whatever the words call them
+            band = &s.groups.front();
         // the words win over the foe field: a raid told as trolls coming must not send wolves
         {
             std::string const told = Lower(e.title + " " + e.text + " " + e.objective + " " + e.alert);
@@ -561,16 +634,16 @@
             }
         }
         // a story about one band must not send another: then no event at all
-        if (!band && (kind == E_RAID || kind == E_CHAMPION || kind == E_RESCUE))
+        if (!band && (kind == E_RAID || kind == E_CHAMPION || kind == E_RESCUE || kind == E_SCOUTS))
         {
             LOG_INFO("module", "Personal Journey: event dropped - the story's foe \"{}\" is none of the creatures here.", foe);
             g_events.erase(it);
             g_evSurvey.erase(sv);
             return;
         }
-        if ((kind == E_RAID && (!band || !s.townFolk)) || ((kind == E_CHAMPION || kind == E_RESCUE) && !band) ||
+        if ((kind == E_RAID && (!band || !s.townFolk)) || ((kind == E_CHAMPION || kind == E_RESCUE || kind == E_SCOUTS) && !band) ||
             ((kind == E_LOST || kind == E_RESCUE || kind == E_FEAST) && s.citizens.empty()) || (kind == E_FEAST && !s.townFolk) ||
-            (kind == E_WORLDBOSS && !e.leader) || kind == E_TYPES)
+            (kind == E_WORLDBOSS && !e.leader) || kind == E_TYPES || kind == E_FEAST || kind == E_FREE || hero->GetMap() != m)
         {
             g_events.erase(it);
             g_evSurvey.erase(sv);
@@ -579,116 +652,114 @@
         e.type = kind;
         uint8 level = hero->GetLevel();
         uint32 nearby = 0;   // a raid grows with the people there to meet it
-        m->DoForAllPlayers([&](Player* p) { if (!p->GetSession()->IsBot() && p->IsWithinDist2d(e.cx, e.cy, 200.0f)) ++nearby; });
+        uint32 bots = 0;
+        m->DoForAllPlayers([&](Player* p)
+        {
+            if (p->IsWithinDist2d(e.cx, e.cy, 200.0f))
+            {
+                ++(p->GetSession()->IsBot() ? bots : nearby);
+                if (!p->GetSession()->IsBot())
+                    level = std::max<uint8>(level, p->GetLevel());
+            }
+        });
+        e.level = level;
+        auto drop = [&](char const* why)
+        {
+            LOG_INFO("module", "Personal Journey: event \"{}\" ({}) is not held - {}.", e.title, EvTypeName[kind], why);
+            g_events.erase(it);
+            g_evSurvey.erase(sv);
+        };
+        Position spot;
         if (band)
         {
             e.foes = band->entries;
             e.foeName = band->key;
             e.wild = band->wild;
-            // they come from where they live, stopping short of the village, on open ground in sight of it:
-            // a point straight out could lie in the rock of a hill or inside a building
-            float dx = band->x - e.cx, dy = band->y - e.cy, d = std::max(1.0f, std::hypot(dx, dy));
-            float want = kind == E_RAID ? 70.0f : std::min(d, 120.0f);
-            float base = std::atan2(dy, dx);
-            bool found = false;
-            for (float out : { want, want * 0.75f, want * 0.5f })
-            {
-                for (float turn : { 0.0f, 0.5f, -0.5f, 1.0f, -1.0f })
-                {
-                    float x = e.cx + std::cos(base + turn) * out, y = e.cy + std::sin(base + turn) * out;
-                    float h = m->GetHeight(PHASEMASK_NORMAL, x, y, e.cz + 20.0f, true, 60.0f);
-                    if (h <= INVALID_HEIGHT || std::abs(h - e.cz) > 25.0f ||
-                        !m->isInLineOfSight(e.cx, e.cy, e.cz + 2.0f, x, y, h + 2.0f, PHASEMASK_NORMAL, LINEOFSIGHT_ALL_CHECKS,
-                                            VMAP::ModelIgnoreFlags::Nothing))
-                        continue;
-                    // on a hill above a tunnel the spot is in sight but they could never walk down
-                    PathGenerator path(hero);
-                    path.CalculatePath(x, y, h, e.cx, e.cy, e.cz, false);
-                    if (!(path.GetPathType() & PATHFIND_NORMAL) || (path.GetPathType() & (PATHFIND_INCOMPLETE | PATHFIND_NOPATH)))
-                        continue;
-                    e.sx = x; e.sy = y; e.sz = h;
-                    found = true;
-                    break;
-                }
-                if (found)
-                    break;
-            }
-            if (!found && kind == E_RAID)   // a raid must reach the village: close by, on the village's own ground
-            {
-                float a = base;
-                e.sx = e.cx + std::cos(a) * 20.0f;
-                e.sy = e.cy + std::sin(a) * 20.0f;
-                e.sz = e.cz;
-                found = true;
-            }
-            if (!found)   // nowhere in sight: where the band itself lives
-            {
-                e.sx = band->x;
-                e.sy = band->y;
-                e.sz = band->z;   // their own height: the village's may be far above a valley floor
-            }
+            // they come from where they live, stopping short of the village, on open ground one can walk down from. No such
+            // ground: no event - better none than half a band on a roof.
+            float const from = std::atan2(band->y - e.cy, band->x - e.cx);
+            bool found;
+            if (kind == E_RAID)
+                found = FindOpen(hero, e.cx, e.cy, e.cz, 55.0f, 85.0f, spot, true, from) || FindOpen(hero, e.cx, e.cy, e.cz, 40.0f, 95.0f, spot);
+            else
+                found = FindOpen(hero, e.cx, e.cy, e.cz, kind == E_SCOUTS ? 130.0f : 90.0f, kind == E_SCOUTS ? 220.0f : 160.0f, spot, true, from) ||
+                        FindOpen(hero, e.cx, e.cy, e.cz, 80.0f, 200.0f, spot);
+            if (!found)
+                return drop("no open ground near from where it could be reached");
+            e.sx = spot.GetPositionX(); e.sy = spot.GetPositionY(); e.sz = spot.GetPositionZ();
             if (kind != E_WORLDBOSS)
-                e.leader = LeaderFor(*band, level);
+                e.leader = band->leader ? band->leader : LeaderFor(*band, level);
         }
         if (kind == E_WORLDBOSS)
         {
             band = nullptr;
             e.foes.clear();
             e.foeName = sObjectMgr->GetCreatureTemplate(e.leader)->Name;
-            float a = float(Rand(0, 359)) * float(M_PI) / 180.0f;
-            e.sx = hero->GetPositionX() + std::cos(a) * 140.0f;
-            e.sy = hero->GetPositionY() + std::sin(a) * 140.0f;
-            e.sz = hero->GetPositionZ();
+            if (!FindOpen(hero, hero->GetPositionX(), hero->GetPositionY(), hero->GetPositionZ(), 90.0f, 170.0f, spot))
+                return drop("no open ground near for so mighty a one");
+            e.sx = spot.GetPositionX(); e.sy = spot.GetPositionY(); e.sz = spot.GetPositionZ();
             e.cx = e.sx;
             e.cy = e.sy;
+            e.cz = e.sz;
         }
         if (kind == E_LOST)
         {
-            float a = float(Rand(0, 359)) * float(M_PI) / 180.0f, d = float(Rand(90, 160));
-            e.sx = hero->GetPositionX() + std::cos(a) * d;
-            e.sy = hero->GetPositionY() + std::sin(a) * d;
-            e.sz = hero->GetPositionZ();
+            if (!FindOpen(hero, hero->GetPositionX(), hero->GetPositionY(), hero->GetPositionZ(), 90.0f, 170.0f, spot))
+                return drop("no open ground near to be lost on");
+            e.sx = spot.GetPositionX(); e.sy = spot.GetPositionY(); e.sz = spot.GetPositionZ();
         }
         if (!s.citizens.empty())
             e.friendEntry = s.citizens[Rand(0, s.citizens.size() - 1)];
         e.keepers = s.guards.empty() ? s.citizens : s.guards;
-        e.sz = Ground(m, e.sx, e.sy, e.sz).GetPositionZ();
+        g_lastEvents[e.hero].push_back(kind);
+        while (g_lastEvents[e.hero].size() > 2)
+            g_lastEvents[e.hero].pop_front();
         uint32 seconds = g_ec.minutes * 60;
         switch (kind)
         {
             case E_RAID:
-                e.perWave = std::min<uint32>(3 + 2 * std::max<uint32>(nearby, 1), 8);
-                e.waves = std::max<uint32>(2, std::min<uint32>(g_ec.maxFoes / e.perWave, 3));
-                e.need = e.perWave * e.waves * 2 / 3;
+            {
+                // enough of them that the place needs its heroes: with the guards there, the heroes and the bots
+                uint32 const all = std::clamp<uint32>(14 + 2 * std::min<uint32>(s.guardsThere, 8) + 6 * std::max<uint32>(nearby, 1) + std::min<uint32>(bots, 10), 18,
+                                                      std::max<uint32>(18, g_ec.raidSize));
+                e.waves = 3;
+                e.perWave = std::clamp<uint32>(all / 3, 6, 15);
+                e.need = e.perWave * e.waves / 2;
+                break;
+            }
+            case E_SCOUTS:
+                e.need = 5 + std::min<uint32>(nearby, 3);
+                for (uint32 i = 0; i < e.need + 1; ++i)
+                    if (TempSummon* c = Foe(e, m, e.foes[Rand(0, e.foes.size() - 1)], BesideOf(m, spot, 10.0f), seconds))
+                    {
+                        c->GetMotionMaster()->MoveRandom(7.0f);
+                        e.mobs.insert(c->GetGUID());
+                    }
                 break;
             case E_CHAMPION:
             {
                 e.need = 0;
                 uint32 lead = e.leader ? e.leader : e.foes.front();
-                if (TempSummon* c = Foe(e, m, lead, e.sx, e.sy, e.sz, seconds))
+                if (TempSummon* c = Foe(e, m, lead, spot, seconds, nearby >= 2 && level >= 12 ? 5 : 1))
                 {
                     if (!e.leader)   // no named one of their own: the strongest of them, grown fearsome
-                    {
-                        c->SetLevel(level + 2);
-                        c->SetMaxHealth(c->GetMaxHealth() * 4);
-                        c->SetFullHealth();
                         c->SetObjectScale(c->GetObjectScale() * 1.3f);
-                    }
                     e.leaderGuid = c->GetGUID();
                     e.leaderOut = true;
                     e.mobs.insert(c->GetGUID());
                     c->GetMotionMaster()->MoveRandom(8.0f);
                 }
                 for (int i = 0; i < 2; ++i)
-                    if (TempSummon* c = Foe(e, m, e.foes[Rand(0, e.foes.size() - 1)], e.sx + Rand(0, 8) - 4.0f, e.sy + Rand(0, 8) - 4.0f, e.sz, seconds))
+                    if (TempSummon* c = Foe(e, m, e.foes[Rand(0, e.foes.size() - 1)], BesideOf(m, spot, 7.0f), seconds))
                         e.mobs.insert(c->GetGUID());
                 break;
             }
             case E_WORLDBOSS:
                 e.need = 0;
                 seconds = 60 * 60;   // an hour for heroes to gather
-                if (TempSummon* c = Summon(m, e.leader, e.sx, e.sy, e.sz, seconds))
+                if (TempSummon* c = Foe(e, m, e.leader, spot, seconds, level >= 50 && nearby + bots >= 8 ? 10 : 5))
                 {
+                    c->SetObjectScale(c->GetObjectScale() * 1.1f);
                     e.leaderGuid = c->GetGUID();
                     e.leaderOut = true;
                     e.mobs.insert(c->GetGUID());
@@ -708,7 +779,7 @@
                     e.friendGuid = c->GetGUID();
                 }
                 for (int i = 0; i < 4; ++i)
-                    if (TempSummon* c = Foe(e, m, e.foes[Rand(0, e.foes.size() - 1)], e.sx + std::cos(i * 1.57f) * 6.0f, e.sy + std::sin(i * 1.57f) * 6.0f, e.sz, seconds))
+                    if (TempSummon* c = Foe(e, m, e.foes[Rand(0, e.foes.size() - 1)], BesideOf(m, spot, 7.0f), seconds))
                         e.mobs.insert(c->GetGUID());
                 break;
             }
@@ -721,21 +792,10 @@
                     e.friendGuid = c->GetGUID();
                 }
                 break;
-            case E_FEAST:
-                for (int i = 0; i < 6; ++i)
-                {
-                    float a = i * 1.047f;
-                    if (TempSummon* c = Summon(m, s.citizens[Rand(0, s.citizens.size() - 1)], e.cx + std::cos(a) * 7.0f, e.cy + std::sin(a) * 7.0f, e.cz, 15 * 60))
-                    {
-                        c->SetReactState(REACT_PASSIVE);
-                        c->SetUInt32Value(UNIT_NPC_EMOTESTATE, i % 2 ? EMOTE_STATE_DANCE : EMOTE_ONESHOT_NONE);
-                        e.folk.insert(c->GetGUID());
-                    }
-                }
-                seconds = 15 * 60;
+            default:
                 break;
         }
-        if (kind != E_RAID && kind != E_FEAST && e.friendGuid.IsEmpty() && e.leaderGuid.IsEmpty())
+        if (kind != E_RAID && kind != E_SCOUTS && e.friendGuid.IsEmpty() && e.leaderGuid.IsEmpty())
         {
             g_events.erase(it);
             g_evSurvey.erase(sv);
@@ -801,13 +861,16 @@
     {
         if (e.keepers.empty())
             return;
+        float z;
+        if (!OpenGround(m, e.sx, e.sy, e.sz, z, 6.0f))
+            return;
         // three of them, each a different one where the place has that many
         std::vector<uint32> pick = e.keepers;
         for (size_t i = pick.size(); i > 1; --i)
             std::swap(pick[i - 1], pick[Rand(0, uint32(i) - 1)]);
         Creature* anchor = nullptr;
         for (int i = 0; i < 3; ++i)
-            if (TempSummon* c = Summon(m, pick[i % pick.size()], e.sx + Rand(0, 10) - 5.0f, e.sy + Rand(0, 10) - 5.0f, e.sz, g_ec.peace))
+            if (Position walk = BesideOf(m, Position(e.sx, e.sy, e.sz, 0.0f), 7.0f); TempSummon* c = Summon(m, pick[i % pick.size()], walk.GetPositionX(), walk.GetPositionY(), walk.GetPositionZ(), g_ec.peace))
             {
                 c->SetReactState(REACT_PASSIVE);
                 c->GetMotionMaster()->MoveRandom(10.0f);
@@ -826,11 +889,13 @@
         }
     }
 
+    void WorldEventOver(Event const& e, Map* m);
+
     void EventEnd(Event& e, Map* m)
     {
         for (ObjectGuid g : e.mobs)
             if (Creature* c = m ? m->GetCreature(g) : nullptr)
-                c->DespawnOrUnsummon(e.success ? 30000ms : 1000ms);
+                c->DespawnOrUnsummon(e.success || !c->IsAlive() ? 30000ms : 1000ms);
         for (ObjectGuid g : e.folk)
             if (Creature* c = m ? m->GetCreature(g) : nullptr)
                 c->DespawnOrUnsummon(5000ms);
@@ -842,13 +907,17 @@
         if (m && e.success && (e.type == E_RAID || e.type == E_CHAMPION))
             Peace(e, m);
         if (m)
-            Alert(e, e.success ? (e.type == E_FEAST ? "The feast near " + e.place + " is over." : "Peace returns to " + e.place + ".")
-                               : "It is over near " + e.place + ".", false);
+            Alert(e, e.success ? (e.type == E_FREE ? e.place + " is free again!" : "Peace returns to " + e.place + ".")
+                               : e.type == E_SCOUTS ? "The spies near " + e.place + " got away ..." : "It is over near " + e.place + ".", e.type == E_FREE && !e.success);
+        for (ObjectGuid g : e.mobs)
+            ForgetFoe(g);
+        WorldEventOver(e, m);
         g_lent.erase(e.shell);
         LOG_INFO("module", "Personal Journey: event \"{}\" near {} ended ({}).", e.title, e.place, e.success ? "done" : "time ran out");
     }
 
     void EvFallen(Event& e, Creature* victim, Player* killer);
+    bool HoldTick(Event& e, Map* m);
 
     void EventUpdate()
     {
@@ -886,8 +955,9 @@
             {
                 if (p->GetSession()->IsBot() || !p->IsAlive() || p->GetZoneId() != e.zone)
                     return;
-                float x = e.type == E_RESCUE || e.type == E_LOST ? e.sx : e.cx, y = e.type == E_RESCUE || e.type == E_LOST ? e.sy : e.cy;
-                if (p->IsWithinDist2d(x, y, e.type == E_LOST || e.type == E_WORLDBOSS ? 250.0f : 150.0f) || p->GetGUID().GetCounter() == e.hero)
+                bool const out = e.type == E_RESCUE || e.type == E_LOST || e.type == E_SCOUTS || e.type == E_CHAMPION;
+                float x = out ? e.sx : e.cx, y = out ? e.sy : e.cy;
+                if (p->IsWithinDist2d(x, y, e.type == E_RAID || e.type == E_FREE ? 150.0f : 250.0f) || (p->GetGUID().GetCounter() == e.hero && e.type != E_FREE))
                     Join(e, p);
             });
             // the kill hook only sees a player's own blows: catch every other death here
@@ -904,41 +974,55 @@
                         // one stuck far off (a wall, a ledge) would hold back every later wave
                         if (c->IsAlive() && !c->IsInCombat() && c->GetGUID() != e.leaderGuid && !c->IsWithinDist2d(e.cx, e.cy, 90.0f))
                         {
-                            c->NearTeleportTo(e.sx, e.sy, e.sz, c->GetOrientation());
                             c->GetMotionMaster()->MovePoint(0, e.cx, e.cy, e.cz);
                         }
                     }
-                if (alive < 2 && e.waves)
+                Position const from(e.sx, e.sy, e.sz, std::atan2(e.cy - e.sy, e.cx - e.sx));
+                // the next wave comes when the last one is nearly down, or after a while in any case: they press the place
+                if (e.waves && (alive <= e.perWave / 4 || (e.nextWave && now >= e.nextWave && alive < 24)))
                 {
                     --e.waves;
+                    e.nextWave = now + 75;
                     for (uint32 i = 0; i < e.perWave; ++i)
-                        if (TempSummon* c = Foe(e, m, e.foes[Rand(0, e.foes.size() - 1)], e.sx + Rand(0, 12) - 6.0f, e.sy + Rand(0, 12) - 6.0f, e.sz, g_ec.minutes * 60))
+                        if (TempSummon* c = Foe(e, m, e.foes[Rand(0, e.foes.size() - 1)], BesideOf(m, from, 14.0f), g_ec.minutes * 60))
                         {
                             c->SetHomePosition(e.cx, e.cy, e.cz, 0.0f);
-                            c->GetMotionMaster()->MovePoint(0, e.cx + Rand(0, 10) - 5.0f, e.cy + Rand(0, 10) - 5.0f, e.cz);
+                            c->GetMotionMaster()->MovePoint(0, e.cx, e.cy, e.cz);
                             e.mobs.insert(c->GetGUID());
                         }
                 }
-                else if (!alive && !e.waves && !e.leaderOut)
+                else if (alive <= 1 && !e.waves && !e.leaderOut)
                 {
                     uint32 lead = e.leader ? e.leader : e.foes.front();
-                    if (TempSummon* c = Foe(e, m, lead, e.sx, e.sy, e.sz, g_ec.minutes * 60))
+                    uint32 heroes = 0;
+                    m->DoForAllPlayers([&](Player* p) { heroes += p->IsWithinDist2d(e.cx, e.cy, 150.0f) && p->IsAlive(); });
+                    if (TempSummon* c = Foe(e, m, lead, from, g_ec.minutes * 60, heroes >= 3 && e.level >= 12 ? 5 : 1))
                     {
                         if (!e.leader)
-                        {
-                            c->SetLevel(c->GetLevel() + 3);
-                            c->SetMaxHealth(c->GetMaxHealth() * 4);
-                            c->SetFullHealth();
                             c->SetObjectScale(c->GetObjectScale() * 1.3f);
-                        }
                         c->SetHomePosition(e.cx, e.cy, e.cz, 0.0f);
                         c->GetMotionMaster()->MovePoint(0, e.cx, e.cy, e.cz);
                         e.leaderGuid = c->GetGUID();
                         e.mobs.insert(c->GetGUID());
+                        for (uint32 i = 0; i < 4; ++i)
+                            if (TempSummon* f = Foe(e, m, e.foes[Rand(0, e.foes.size() - 1)], BesideOf(m, from, 8.0f), g_ec.minutes * 60))
+                            {
+                                f->SetHomePosition(e.cx, e.cy, e.cz, 0.0f);
+                                f->GetMotionMaster()->MovePoint(0, e.cx, e.cy, e.cz);
+                                e.mobs.insert(f->GetGUID());
+                            }
                         Alert(e, c->GetName() + " leads the last charge!", true);
                     }
                     e.leaderOut = true;
                 }
+            }
+            if (e.type == E_SCOUTS && e.slain >= e.need)
+                e.success = true;
+            if (e.type == E_FREE && !HoldTick(e, m))
+            {
+                EventEnd(e, m);
+                it = g_events.erase(it);
+                continue;
             }
             if ((e.type == E_RESCUE || e.type == E_LOST) && !e.reached)
             {
@@ -972,7 +1056,7 @@
                 if (Player* p = ObjectAccessor::FindPlayerByLowGUID(g))
                     if (p->GetQuestStatus(e.shell) == QUEST_STATUS_COMPLETE)
                         Reward(e, p);
-            bool over = e.type == E_RAID || e.type == E_CHAMPION || e.type == E_WORLDBOSS ? e.success : (e.type == E_RESCUE || e.type == E_LOST) && e.reached;
+            bool over = e.type == E_RAID || e.type == E_CHAMPION || e.type == E_WORLDBOSS || e.type == E_SCOUTS || e.type == E_FREE ? e.success : (e.type == E_RESCUE || e.type == E_LOST) && e.reached;
             if (over && e.members.empty())
             {
                 EventEnd(e, m);
@@ -985,16 +1069,21 @@
         }
     }
 
+    void WorldSlain(Event const& e, Creature* victim);
+
     // A foe's death counts for every member near it, whoever dealt the blow (pet, bot, guard).
     void EvFallen(Event& e, Creature* victim, Player* killer)
     {
         if (!e.fallen.insert(victim->GetGUID()).second)
             return;
         bool goal = victim->GetGUID() == e.leaderGuid;
+        ++e.slain;
+        WorldSlain(e, victim);
         for (ObjectGuid::LowType g : e.members)
             if (Player* p = ObjectAccessor::FindPlayerByLowGUID(g))
                 if (p == killer || g == e.hero || p->IsWithinDist(victim, 150.0f))
                 {
+                    e.helped.insert(g);
                     p->KilledMonsterCredit(goal ? CreditGoal : CreditDeed);
                     if (goal)   // the leader comes last: the band is beaten, so nobody is left short
                         for (uint32 i = 0; i < e.need + e.perWave; ++i)
@@ -1061,12 +1150,7 @@
         }
     }
 
-    // a choice in the saga: now and then its foes strike back at the hero's village
-    void EventRevenge(Player* p, std::string const& chose)
-    {
-        if (g_ec.on && g_ec.revenge && Rand(1, 100) <= g_ec.revenge)
-            EventTry(p, chose);
-    }
+    void WorldConfig();
 
     void EventConfig()
     {
@@ -1075,6 +1159,8 @@
         g_ec.playerCooldown = sConfigMgr->GetOption<uint32>("PersonalJourney.Events.HeroCooldown", 2700);
         g_ec.zoneCooldown = sConfigMgr->GetOption<uint32>("PersonalJourney.Events.ZoneCooldown", 1800);
         g_ec.maxFoes = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("PersonalJourney.Events.MaxFoes", 24), 6, 60);
+        g_ec.raidSize = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("PersonalJourney.Events.RaidSize", 40), 12, 60);
+        WorldConfig();
         g_ec.minutes = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("PersonalJourney.Events.Minutes", 25), 5, 120);
         g_ec.peace = sConfigMgr->GetOption<uint32>("PersonalJourney.Events.PeaceSeconds", 3600);
         g_ec.revenge = sConfigMgr->GetOption<uint32>("PersonalJourney.Events.Revenge", 50);

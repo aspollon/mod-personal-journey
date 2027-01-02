@@ -4,7 +4,7 @@ A journey of your own instead of the quests everyone already knows. First releas
 
 Every hero lives one saga that never ends: the language model plans the next few acts ahead (a goal, a foe, a land), each act a handful of tasks - main ones, small local errands between them, and a climax - and after every act the hero makes a choice that the story, the world's memory and the factions remember. Every few acts a saga closes and the next grows out of it. Its title, and each act as it begins, appear big in the middle of the screen like a raid warning, without its alarm. `.journey saga` shows where it stands. Tasks come from all sorts of folk around - the innkeeper, a cook, a guard - not only the usual quest givers.
 
-Now and then the world stirs where a hero journeys: a raid on the village (waves, then their leader - a dungeon's boss, if one fits), a champion abroad, a captive to free, a lost traveller, a feast, for the highest levels a world boss. Public: everyone near gets the task, marked on the map. A choice in the saga may bring its foes down on the village.
+Now and then the world stirs where a hero journeys: a raid on the village (waves, then their leader - a dungeon's boss, if one fits), a champion abroad, a captive to free, a lost traveller, spies to cut down before they report back, and now and then one of the mighty, made the match of a group of your level. They stand only on open ground one can reach. Public: everyone near gets the task, marked on the map. A choice in the saga may bring its foes down on the village.
 
 With the world's memory of mod-ollama-chat-coa, quest givers know what the hero has done (and what is told of him), every task done is remembered and talked of, creatures you talk to may ask for help that becomes your next task, and the conversations along the road go into the journal.
 
@@ -53,10 +53,23 @@ remembered by the saga and by the people around.
 the saga asks for a choice in a window of its own. Its top line says where it comes from: news someone tells you, the
 end of an act, or a consequence of an earlier choice.
 
-**Sagas with a story.** Each saga has a villain with a motive, stakes and an ally, and leaves a thread open for a
-later one. Its acts lead through any land fit for your level, using the lore the bots know of every zone; each act has
-four or five stations that follow from one another, and a situation that every deed changes - the next task grows
-from what the last one brought. How far your name has spread decides who asks you and how big the matter is: common
+**Sagas with a story.** Behind each saga stands a villain who really lives in the game's world, with a band of their
+own; the language model gives them a motive and ties them to you. Every act is the next step on the same trail, every act
+ends in a fight, and the saga in the villain's last stand - out in the land, in their dungeon, alone or with a group (the
+task says so, and the log shows how many). Foes that do not live where the story needs them are set out there, made for
+your level. What you have really done is kept as a list, and the tale may speak of nothing else as your deed. Which kind
+of saga begins is chance and your own doing:
+
+- a **hunt** for someone whose name may long stay unknown;
+- a **people's saga** that turns on one of the great factions, chosen by how they stand to you: half way you take their
+  side or turn against them, and the end mends or breaks it;
+- a **long road**: one leader's word to another, through the lands between, an act in each of them;
+- a **weapon** that comes to you plain and worn and grows with every act into one of legend (needs mod-everember);
+- and, for those of level 50 who have made an enemy of a whole people, the road to its **leader**.
+
+Each act has three or four stations that follow from one another, and a situation that every deed changes - the next task
+grows from what the last one brought. An act may bring its own **sky**: storm, fog, black rain, an endless night that only
+lifts when the act is won. How far your name has spread decides who asks you and how big the matter is: common
 folk first, kings much later. `.journey saga` shows it all. Scouting only sends you where your map is still dark,
 word is never carried a few steps, and the world hears of a deed only once it is done.
 
@@ -70,7 +83,20 @@ title of honour the folk invent; `.journey title` lists them and picks the one y
 village, bandages for the guards (`PersonalJourney.Craft.Chance`, 15%). The server reads your trades and recipes
 itself, and someone in a talk may ask for it too.
 
-**Favours.** Someone you talk with (mod-ollama-chat-coa) may ask you for help, but only with something that is really
+**What comes of a choice.** Every way of a saga's choice has a real consequence: a fine piece of gear taken for yourself,
+someone in your debt who fights beside you in the next great battle, a bitter letter, hired blades on the road, a raid, a
+people's soldiers sent against the place you stood up for, the fall of a village, a changed sky, or peace for a while. And
+instead of taking one of the two ways you can say what you do in your own words (`.journey answer`, or the line under the
+two ways).
+
+**The world that changes.** A saga's villain, once hard pressed, or a choice may bring a great trouble over a land, for
+everyone on the realm: signs first, then raids, the assault on a village, and the battle that decides it, each a day long
+or less where heroes fight. A village nobody defends falls and stays in its foe's hands until it is won back
+(`PersonalJourney.World.*`; `.journey world` tells what goes on). With heroes of level 55 and more, the undead bring the
+realm's own Scourge Invasion with them, the elements the Elemental Invasions.
+
+**Favours.** Folk near you ask a favour of their own accord now and then while the saga's task is in hand
+(`PersonalJourney.SideTasks.Chance`). Someone you talk with (mod-ollama-chat-coa) may ask you for help too, but only with something that is really
 around: creatures to hunt, things to gather, people to bring word to, places to scout. While the saga's task is in hand,
 the request becomes a favour beside it (`PersonalJourney.SideTasks.Max`, 2 at once). Favours stand under their own
 header in the quest log ("Favours", the saga's task under "Saga"), never move the saga on, and the one who asked
@@ -103,6 +129,11 @@ offer, progress and turn-in - in a voice of the speaker's people and sex.
 - `.journey new`: someone near you thinks of something else (not while you hold a task).
 - `.journey status`: where your journey stands.
 - `.journey choose 1|2`, `.journey way 1|2`: answer a saga choice or a giver's two ways without the add-on.
+- `.journey answer <words>`: answer a saga choice in your own words.
+- `.journey replan`: lay the saga you are on aside and begin a new one (your deeds and choices stay remembered).
+- `.journey world`: the great trouble abroad and the places held by a foe.
+- Game masters, to see things work: `.journey event raid|scouts|champion|rescue|lost|worldboss`,
+  `.journey world begin|next|end|fall|free|sky <weather>`.
 
 *Decline* in the quest window (with the add-on) turns an offered task down: a few seconds later the giver thinks of something else, of another kind and never the same target. `.journey decline` does the same without the add-on. Abandoning a task you took turns it down too; a new one comes after a minute.
 

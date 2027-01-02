@@ -86,8 +86,9 @@ PersonalJourney.Battlegrounds = 1
 #                     local errands between them, and a climax (a strong foe or a dungeon's master). After Acts acts a
 #                     saga closes with its finale and the next begins from it: an old foe returns, a choice bears fruit.
 #                     Choices: after each act's climax the hero chooses between two ways on (a window of the add-on, or
-#                     .journey choose 1 / 2); the story follows the choice, the world remembers it, and the faction
-#                     that likes it gains ChoiceReputation (the other loses half). .journey saga shows where it stands.
+#                     .journey choose 1 / 2, or .journey answer and words of their own); something real follows, the world
+#                     remembers it, and standing moves by Saga.ChoiceWeight (below; ChoiceReputation is no longer used).
+#                     .journey saga shows where it stands. Acts is the most a saga may have; each draws its own length.
 #                     MidActChoice: the chance in percent, after a task inside an act, that a choice grows out of that
 #                     deed (at most one per act; the model leaves it out where no real dilemma fits). 0 = only after
 #                     the climax.
@@ -101,6 +102,16 @@ PersonalJourney.Saga.Choices = 1
 PersonalJourney.Saga.ChoiceReputation = 250
 PersonalJourney.Saga.MidActChoice = 15
 
+#    PersonalJourney.Saga.ChoiceWeight
+#    PersonalJourney.Saga.LongRoads
+#        Description: ChoiceWeight: how much standing a saga's choice moves - gained with the people it favours, lost with
+#                     the ones turned down. (The turning point of a saga about a people always moves a whole rank.)
+#                     LongRoads: sagas that are a long journey, carrying a leader's word to another leader.
+#        Default:     600, 1
+
+PersonalJourney.Saga.ChoiceWeight = 600
+PersonalJourney.Saga.LongRoads = 1
+
 #    PersonalJourney.Events.Enable
 #    PersonalJourney.Events.Chance
 #    PersonalJourney.Events.HeroCooldown
@@ -113,13 +124,15 @@ PersonalJourney.Saga.MidActChoice = 15
 #        Description: World events. Now and then something happens where a journeying hero is, fitting his zone and his
 #                     saga: a raid on the village by the creatures around (in waves, then their leader - a dungeon's boss,
 #                     if one of that people fits), a champion of theirs abroad, a captive to free, a lost traveller, a
-#                     feast to dance at, and for heroes of level 55 and up now and then a world boss. Everyone near takes
+#                     party of spies to cut down before they report back, and now and then one of the mighty, made the
+#                     match of a group of the hero's level. They stand only on open ground that can be reached; where
+#                     there is none, nothing happens. Everyone near takes
 #                     part: the task lands in their quest log, marked on the map, with a cry on the screen. The
 #                     language model chooses what fits and writes the words. The creatures are temporary; a place won
 #                     back stays peaceful for PeaceSeconds (folk of the village walk there, the band's spawns stay away).
 #                     Only while the hero holds a task and the next one is written, so the story is never held up; never
-#                     in the capitals. Chance: percent a minute. Revenge: percent of saga choices whose foes strike back
-#                     at the hero's village. WorldBoss: percent of a max-level hero's events that may be a world boss.
+#                     in the capitals. Chance: percent a minute. WorldBoss: percent of a hero's events (from level 10)
+#                     that are one of the mighty. MaxFoes and Revenge are no longer used.
 #        Default:     1, 4, 2700, 1800, 24, 25, 3600, 50, 10
 
 PersonalJourney.Events.Enable = 1
@@ -131,6 +144,35 @@ PersonalJourney.Events.Minutes = 25
 PersonalJourney.Events.PeaceSeconds = 3600
 PersonalJourney.Events.Revenge = 50
 PersonalJourney.Events.WorldBoss = 10
+
+#    PersonalJourney.Events.RaidSize
+#        Description: The most foes a raid may bring, all its waves together (12-60). How many really come grows with the
+#                     guards, heroes and bots there.
+#        Default:     40
+
+PersonalJourney.Events.RaidSize = 40
+
+#    PersonalJourney.World.Enable
+#    PersonalJourney.World.StageHours
+#    PersonalJourney.World.HoldDays
+#    PersonalJourney.World.Holds
+#    PersonalJourney.World.GreatInvasions
+#        Description: The world that changes, for everyone on the realm. A great trouble may grow over a land in stages
+#                     (signs, raids, the assault, the battle that decides it, what comes after), one at a time, brought by a
+#                     saga's own villain or by a choice, never out of nowhere; each stage lasts StageHours, less where
+#                     heroes fight. A place that is not defended falls: its guards and plain folk are gone and its foes walk
+#                     there (traders, flight masters and quest givers can still be spoken to) until someone wins it back or,
+#                     after HoldDays, its people do. Holds: how many places may be held at once. Capitals and the lands the
+#                     young begin in never fall. GreatInvasions: with a hero of level 55 or more online, such a trouble of
+#                     the undead calls up the realm's own Scourge Invasion, one of the elements the Elemental Invasions.
+#                     .journey world shows what goes on; game masters: .journey world begin, next, end, fall, free, sky.
+#        Default:     1, 24, 3, 2, 1
+
+PersonalJourney.World.Enable = 1
+PersonalJourney.World.StageHours = 24
+PersonalJourney.World.HoldDays = 3
+PersonalJourney.World.Holds = 2
+PersonalJourney.World.GreatInvasions = 1
 
 #    PersonalJourney.Saga
 #        Description: (Without Saga.Plan.) Percent chance that a task begins a story when none goes on. At 100 (the default) the journey is
@@ -257,6 +299,16 @@ PersonalJourney.TwoWays.Chance = 35
 #                     the hero has none.
 #        Default:     2
 PersonalJourney.SideTasks.Max = 2
+
+#
+#    PersonalJourney.SideTasks.Chance
+#    PersonalJourney.SideTasks.Minutes
+#        Description: Folk near the hero also ask a favour of their own accord while the saga's task is in hand: the chance
+#                     in percent each minute spent near them, and how many minutes lie between two such favours. 0: only
+#                     in a talk.
+#        Default:     12, 15
+PersonalJourney.SideTasks.Chance = 12
+PersonalJourney.SideTasks.Minutes = 15
 
 #
 #    PersonalJourney.Craft.Chance
