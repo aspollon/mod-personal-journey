@@ -391,7 +391,9 @@
         {
             float a = float(Rand(0, 628)) / 100.0f, d = spread * float(Rand(15, 100)) / 100.0f;
             float x = s.set.x + std::cos(a) * d, y = s.set.y + std::sin(a) * d;
-            if (OpenGround(m, x, y, s.set.z, z, 9.0f))
+            // in sight of the spot itself, where creatures live: not on the hill above a cave, nor behind a rock wall
+            if (OpenGround(m, x, y, s.set.z, z, 9.0f) &&
+                m->isInLineOfSight(s.set.x, s.set.y, s.set.z + 2.0f, x, y, z + 2.0f, PHASEMASK_NORMAL, LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing))
                 return Position(x, y, z, a);
         }
         std::vector<Prey const*> lair;
@@ -446,10 +448,18 @@
                 for (uint32 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
                 {
                     int32 const want = quest->RequiredNpcOrGo[i];
-                    if (want <= 0 || uint32(want) == f.entry || uint32(want) == CreditVillain)
+                    if (want <= 0 || uint32(want) == f.entry)
                         continue;   // its own number counts by itself
                     bool same = false;
-                    if (uint32(want) == CreditBand)
+                    if (uint32(want) == CreditVillain)
+                    {
+                        // a leader who bears the name of his whole band (tasks from before 2 January 2027): any of them will do
+                        auto s = g_stages.find(shell);
+                        if (s == g_stages.end() || s->second.boss == f.guid || s->second.set.flees || CreatureName(s->second.set.boss) != t->Name)
+                            continue;
+                        same = std::any_of(s->second.set.foes.begin(), s->second.set.foes.end(), [&](uint32 e) { return CreatureName(e) == t->Name; });
+                    }
+                    else if (uint32(want) == CreditBand)
                     {
                         auto s = g_stages.find(shell);
                         if (s == g_stages.end() || s->second.mobs.count(f.guid))

@@ -3620,7 +3620,7 @@ namespace
                    " not go alone if it is more than one can do. The DONE lines close the saga.\n");
         else if (role == 3)
             o << "This task is the act's climax, its last station: the decisive blow against the act's trouble here, through"
-                 " the targets below, the end of this act. It is a fight to the death with the one named below: TEXT and OBJECTIVE name"
+                 " the targets below, the end of this act. It is a fight to the death with those named below: TEXT and OBJECTIVE name"
                  " them and send the hero to fight them, never to speak with, question or find someone else. Make it feel like that.\n";
         else if (role == 2)
             o << "This task is an everyday need of this place, but one that comes of how things stand now (what the trouble has"
@@ -4556,7 +4556,10 @@ namespace
                 for (Villain const& v : g_villains)
                     if (v.entry != t.villain && std::any_of(v.band.begin(), v.band.end(), [&](uint32 b) { return std::find(foes.begin(), foes.end(), b) != foes.end(); }))
                         named.push_back(v.entry);
-                boss = named.empty() ? foes[Rand(0, uint32(foes.size()) - 1)] : named[Rand(0, uint32(named.size()) - 1)];
+                // nobody with a name among them: no single foe then (one "Frostmane Troll Whelp" among dozens, and only he
+                // counted), but a last fight against the band: see StoryTargets
+                if (!named.empty())
+                    boss = named[Rand(0, uint32(named.size()) - 1)];
             }
         }
         if (!boss)
@@ -4666,6 +4669,12 @@ namespace
             Choice c = VillainNearby(p, s, last);
             if (c.set.kind)
                 kinds[J_BOUNTY] = { c };
+            else if (Choice band = last ? Choice() : BandNearby(p, s, jp, true); band.set.kind)
+            {
+                kinds[J_KILL] = { band };
+                jp.pWant = J_KILL;
+                return false;
+            }
             else if (!kinds[J_BOUNTY].empty() || !kinds[J_DUNGEON].empty())
                 jp.pWant = !kinds[J_BOUNTY].empty() ? uint8(J_BOUNTY) : uint8(J_DUNGEON);
             else
