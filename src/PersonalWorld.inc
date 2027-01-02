@@ -754,7 +754,8 @@
             GiveOfPower(p, t);
             if (spurned && g_sc.weight)
                 if (FactionEntry const* f = sFactionStore.LookupEntry(spurned))
-                    p->GetReputationMgr().ModifyReputation(f, -float(g_sc.weight) / 2.0f);
+                    if (int32 const loss = LossOf(p, f, int32(g_sc.weight) / 2, false))
+                        p->GetReputationMgr().ModifyReputation(f, -float(loss), true);
         }
         else if (what.find("ally") != std::string::npos)
         {

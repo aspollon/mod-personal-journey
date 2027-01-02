@@ -107,6 +107,9 @@ PersonalJourney.Saga.MidActChoice = 15
 #        Description: ChoiceWeight: how much standing a saga's choice moves - gained with the people it favours, lost with
 #                     the ones turned down. (The turning point of a saga about a people always moves a whole rank.)
 #                     LongRoads: sagas that are a long journey, carrying a leader's word to another leader.
+#                     An everyday choice never makes enemies: it cools a people to Neutral at most (they go on giving tasks
+#                     then, if coolly). Only the turning point of a people's saga goes further. Who stands below Neutral with
+#                     a people is offered, by others, tasks that make amends.
 #        Default:     600, 1
 
 PersonalJourney.Saga.ChoiceWeight = 600

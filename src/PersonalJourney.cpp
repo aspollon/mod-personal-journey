@@ -163,6 +163,8 @@ namespace
         bool side = false;           // a favour asked in a talk: beside the saga, never part of it
         bool taken = false;          // a favour: accepted (an offer not taken lapses)
         time_t offeredAt = 0;
+        uint32 atone = 0;            // a favour that mends the hero's name with this people ...
+        uint32 atoneGain = 0;        // ... by this much
         Placed set;                  // foes the module sets out for it
     };
 
@@ -203,6 +205,8 @@ namespace
         uint32 zoneStreak = 0, lastZone = 0;   // tasks done in a row in one zone (not saved)
         bool pTravel = false;           // the task being written is a journey
         bool pNamed = true;             // the giver was told the hero's name: otherwise no $N in their words
+        uint32 pAtone = 0;              // ... one that makes up with this people
+        time_t nextAtone = 0;
         bool pSide = false;             // this copy plans a favour, not the saga's next task
         bool pCraft = false;            // the task being written asks for something the hero makes with their trade
         bool pCraftAsked = false;       // a talk asked for that
@@ -421,13 +425,28 @@ namespace
                c->HasUnitFlag2(UNIT_FLAG2_FEIGN_DEATH) || c->HasDynamicFlag(UNIT_DYNFLAG_DEAD);
     }
 
+    // Will they talk to the hero at all? Friends do; and so does a people that is neutral to the hero and not at war with them,
+    // if coolly: one choice against a people must not silence a whole land (Chris, 2 Jan 2027). Creatures of no people only as
+    // friends: a yellow kobold can be fought, not spoken to.
+    bool Talks(Player* p, FactionEntry const* f)
+    {
+        return f && f->CanHaveReputation() && p->GetReputationRank(f->ID) >= REP_NEUTRAL && !p->GetReputationMgr().IsAtWar(f);
+    }
+    bool Talks(Creature const* c, Player* p)
+    {
+        if (c->IsFriendlyTo(p))
+            return true;
+        FactionTemplateEntry const* t = c->GetFactionTemplateEntry();
+        return t && !c->IsHostileTo(p) && Talks(p, sFactionStore.LookupEntry(t->faction));
+    }
+
     struct GiverCheck
     {
         Player* p; float r;
         bool operator()(Creature* c) const
         {
             // friendly, not just "not hostile": a yellow kobold could not be spoken to, only fought (a Freeborn sees many)
-            return c->IsAlive() && !LiesDead(c) && c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) && c->IsFriendlyTo(p) && !c->IsInCombat() &&
+            return c->IsAlive() && !LiesDead(c) && c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) && Talks(c, p) && !c->IsInCombat() &&
                    p->IsWithinDist(c, r);
         }
     };
@@ -439,7 +458,7 @@ namespace
         Player* p; float r;
         bool operator()(Creature* c) const
         {
-            if (!c->IsAlive() || LiesDead(c) || !c->IsFriendlyTo(p) || c->IsInCombat() || c->IsPet() || c->IsSummon() || c->IsTotem() || c->IsTrigger() ||
+            if (!c->IsAlive() || LiesDead(c) || !Talks(c, p) || c->IsInCombat() || c->IsPet() || c->IsSummon() || c->IsTotem() || c->IsTrigger() ||
                 !p->IsWithinDist(c, r))
                 return false;
             CreatureTemplate const* t = c->GetCreatureTemplate();
@@ -563,7 +582,7 @@ namespace
         if (f && f->CanHaveReputation())
         {
             ReputationRank rank = p->GetReputationRank(f->ID);
-            return rank >= REP_FRIENDLY || (rank >= REP_NEUTRAL && theirs->IsFriendlyTo(*mine));
+            return rank >= REP_FRIENDLY || (rank >= REP_NEUTRAL && theirs->IsFriendlyTo(*mine)) || Talks(p, f);
         }
         return theirs->IsFriendlyTo(*mine);
     }
@@ -1139,6 +1158,15 @@ namespace
         std::string const stand = CoaChatBridge::StandingLine(p, gc ? CoaChatBridge::NpcKey(gc) : "n" + std::to_string(t->Entry));
         if (!stand.empty())
             s << "The quest giver toward the hero, for the quest text: " << stand << "\n";
+        if (FactionTemplateEntry const* ft = sFactionTemplateStore.LookupEntry(t->faction))
+            if (FactionEntry const* f = sFactionStore.LookupEntry(ft->faction); f && f->CanHaveReputation() && p->GetReputationRank(f->ID) == REP_NEUTRAL)
+                s << "The quest giver's people do not think much of the hero at present: they ask because they need someone, civil but cool, and a little"
+                     " doubtful whether the hero is the right one.\n";
+        if (jp.pAtone)
+            s << "This task is a way to make amends. " << FactionName(jp.pAtone) << " want nothing to do with the hero (" << RankWord(p->GetReputationRank(jp.pAtone))
+              << "). The quest giver has dealings with them - kin, trade or an old debt, whatever suits who they are - and is willing to put in a word: this task does"
+                 " a good turn to people of " << FactionName(jp.pAtone) << ", and the quest giver will see that they hear who did it. Say plainly in the text for whom it is"
+                 " and what it may mend; not all at once, but a beginning. The DONE line says that word of it goes to them.\n";
         if (!jp.pAsk.empty())
             s << "Just now, talking with the hero, the quest giver asked for help: \"" << jp.pAsk << "\". This task is that request:"
                  " tell it as following straight from the talk.\n";
@@ -1942,6 +1970,12 @@ namespace
             m->RewardFactionId[i] = 0;
             m->RewardFactionValueId[i] = 0;
             m->RewardFactionValueIdOverride[i] = 0;
+        }
+        if (j.atone && j.atoneGain)   // in hundredths, and right to those it was done for
+        {
+            m->RewardFactionId[0] = j.atone;
+            m->RewardFactionValueIdOverride[0] = int32(j.atoneGain * 100);
+            return;
         }
         if (!g_cfg.reputation)
             return;
@@ -3138,6 +3172,17 @@ namespace
     // people's saga moves a whole rank, up or down.
     int32 ChoiceWeight(Plot const& t) { return t.weight ? int32(t.weight) : int32(g_sc.weight); }
 
+    // What a choice may take away: an everyday one cools a people to Neutral at most, or within Unfriendly, and never makes
+    // enemies; only the turning point of a people's saga does that (Chris, 2 Jan 2027: it has to stay reversible).
+    int32 LossOf(Player* p, FactionEntry const* f, int32 w, bool turning)
+    {
+        if (turning)
+            return w;
+        int32 const now = p->GetReputationMgr().GetReputation(f);
+        int32 const floor = now >= 0 ? 0 : now >= -3000 ? -3000 : now;
+        return std::clamp(now - floor, 0, w);
+    }
+
     // the hero answered in their own words (.journey answer): the model finds what deed that is and what comes of it
     bool SagaAnswer(Player* p, std::string const& words)
     {
@@ -3227,6 +3272,10 @@ namespace
             if (!fe || !delta)
                 return;
             int32 const now = p->GetReputationMgr().GetReputation(fe);
+            if (delta < 0)
+                delta = -LossOf(p, fe, -delta, g_sagas[p->GetGUID().GetCounter()].plot.weight != 0);
+            if (!delta)
+                return;
             int32 const after = std::clamp(now + delta, ReputationMgr::Reputation_Bottom, ReputationMgr::Reputation_Cap);
             ReputationRank const r0 = ReputationMgr::ReputationToRank(now), r1 = ReputationMgr::ReputationToRank(after);
             int32 base = ReputationMgr::Reputation_Bottom;
@@ -3727,7 +3776,11 @@ namespace
         if (up && w)
             p->GetReputationMgr().ModifyReputation(sFactionStore.LookupEntry(up), float(w));
         if (down && w && down != up)
-            p->GetReputationMgr().ModifyReputation(sFactionStore.LookupEntry(down), -float(w));
+        {
+            FactionEntry const* f = sFactionStore.LookupEntry(down);
+            if (int32 const loss = LossOf(p, f, w, turning))
+                p->GetReputationMgr().ModifyReputation(f, -float(loss), !turning);   // an everyday choice is theirs alone to resent, not their allies'
+        }
         CoaChatBridge::Record(p, 0, std::string(p->GetName()) + " chose to " + Lower(chose) + " rather than " + Lower(other) + ".", turning ? 8 : 6);
         CoaChatBridge::Happened(p, "You made a choice: " + chose + ", not " + Lower(other) + ".");
         t.weight = 0;
@@ -3925,10 +3978,18 @@ namespace
                 return;
             q.side = true;
             q.offeredAt = GameTime::GetGameTime().count();
+            if (jp.pAtone)
+                if (FactionEntry const* f = sFactionStore.LookupEntry(jp.pAtone))
+                {
+                    // the deeper the grudge, the more the first steps count: some five tasks up from Unfriendly, a score from the bottom
+                    q.atone = jp.pAtone;
+                    q.atoneGain = uint32(std::max<int32>(600, -p->GetReputationMgr().GetReputation(f) / 6));
+                }
             real->second.sides.push_back(q);
             PersonalJourney_TextLog(p, "favour from " + jp.pGiverName, q.title + "\n" + q.text + "\nObjective: " + q.objective + "\nDone: " + q.done);
             Apply(p, real->second.sides.back());
-            ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + jp.pGiverName + " asks a favour of you.");
+            ChatHandler(p->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r " + jp.pGiverName + (jp.pAtone ? " knows a way to mend your name with " +
+                                                        FactionName(jp.pAtone) + "." : std::string(" asks a favour of you.")));
             return;
         }
         jp.q = q;
@@ -5004,11 +5065,11 @@ namespace
                 rewards += (rewards.empty() ? "" : ",") + std::to_string(r);
             CharacterDatabase.Execute("INSERT INTO `character_personal_journey_side` (`guid`, `shell`, `type`, `giver`, `ender`, `target`, "
                                       "`count`, `target2`, `count2`, `target3`, `count3`, `tx`, `ty`, `tz`, `title`, `text`, `objective`, "
-                                      "`progress`, `done`, `rewards`, `giver_key`, `giver_name`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, "
-                                      "{}, {}, {}, {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}')",
+                                      "`progress`, `done`, `rewards`, `giver_key`, `giver_name`, `atone`, `atone_gain`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, "
+                                      "{}, {}, {}, {}, {}, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', {}, {})",
                                       guid, q.shell, q.type, q.giver, q.ender, q.target, q.count, q.target2, q.count2, q.target3,
                                       q.count3, q.tx, q.ty, q.tz, Esc(q.title), Esc(q.text), Esc(q.objective), Esc(q.progress),
-                                      Esc(q.done), rewards, Esc(q.giverKey), Esc(q.giverName));
+                                      Esc(q.done), rewards, Esc(q.giverKey), Esc(q.giverName), q.atone, q.atoneGain);
         }
     }
 
@@ -5017,7 +5078,7 @@ namespace
         ObjectGuid::LowType guid = p->GetGUID().GetCounter();
         QueryResult r = CharacterDatabase.Query("SELECT `shell`, `type`, `giver`, `ender`, `target`, `count`, `target2`, `count2`, "
                                                 "`target3`, `count3`, `tx`, `ty`, `tz`, `title`, `text`, `objective`, `progress`, "
-                                                "`done`, `rewards`, `giver_key`, `giver_name` FROM `character_personal_journey_side` "
+                                                "`done`, `rewards`, `giver_key`, `giver_name`, `atone`, `atone_gain` FROM `character_personal_journey_side` "
                                                 "WHERE `guid` = {}", guid);
         if (!r)
             return;
@@ -5037,6 +5098,7 @@ namespace
                 if (uint32 id = uint32(std::strtoul(x.c_str(), nullptr, 10)); id && sObjectMgr->GetItemTemplate(id))
                     q.rewards.push_back(id);
             q.giverKey = f[19].Get<std::string>(); q.giverName = f[20].Get<std::string>();
+            q.atone = f[21].Get<uint32>(); q.atoneGain = f[22].Get<uint32>();
             auto owner = g_shellOwner.find(q.shell);
             if ((owner == g_shellOwner.end() || owner->second == guid) && p->GetQuestStatus(q.shell) != QUEST_STATUS_NONE)
             {
@@ -5059,7 +5121,7 @@ namespace
     uint32 SidesInUse(JPlayer const& jp) { return uint32(jp.sides.size() + jp.sidesWritten.size()); }
 
     // A favour asked in a talk while the saga's task is in hand: written on a copy of the hero, offered beside it.
-    bool StartSide(Player* p, JPlayer& jp, Creature* giver, uint8 want, std::string const& ask)
+    bool StartSide(Player* p, JPlayer& jp, Creature* giver, uint8 want, std::string const& ask, uint32 atone = 0)
     {
         auto tmp = std::make_shared<JPlayer>(jp);
         tmp->sides.clear();
@@ -5070,6 +5132,7 @@ namespace
         tmp->state = S_NONE;
         tmp->pWant = want;
         tmp->pAsk = ask.substr(0, 200);
+        tmp->pAtone = atone;
         MakeGiver(giver);
         g_at = OriginAt(giver->GetMapId(), giver->GetPositionX(), giver->GetPositionY(), giver->GetPositionZ());
         std::string prompt = Plan(p, *tmp, giver->GetCreatureTemplate(), CoaChatBridge::NpcName(giver), giver->GetGUID());
@@ -5088,8 +5151,34 @@ namespace
             jp.sidesWritten.erase(gen);
             return false;
         }
-        LOG_INFO("module", "Personal Journey: {} asks {} a favour{}{}", giver->GetName(), p->GetName(), ask.empty() ? "" : " in a talk: ", ask);
+        LOG_INFO("module", "Personal Journey: {} asks {} a favour{}{}", giver->GetName(), p->GetName(), atone ? " to make up with " : ask.empty() ? "" : " in a talk: ",
+                 atone ? FactionName(atone) : ask);
         return true;
+    }
+
+    // A people the hero has fallen out with, and who may be made up with: their own side's, or any for a Freeborn. Those of this
+    // land first, else the one it takes least to win back. None while a task for that is open already.
+    uint32 Spurned(Player* p, JPlayer const& jp)
+    {
+        for (JQuest const& q : jp.sides)
+            if (q.atone)
+                return 0;
+        for (auto const& [gen, tmp] : jp.sidesWritten)
+            if (tmp->pAtone)
+                return 0;
+        uint32 best = 0;
+        int32 most = 0;
+        for (People const& e : g_peoples)
+        {
+            FactionEntry const* f = sFactionStore.LookupEntry(e.faction);
+            if (!f || (!IsFreeborn(p) && e.horde != (p->GetTeamId(true) == TEAM_HORDE)) || p->GetReputationRank(e.faction) >= REP_NEUTRAL)
+                continue;
+            int32 w = 50000 + p->GetReputationMgr().GetReputation(f);
+            if (std::find(e.lands.begin(), e.lands.end(), p->GetZoneId()) != e.lands.end())
+                w += 50000;
+            if (w > most) { most = w; best = e.faction; }
+        }
+        return best;
     }
 
     // While the saga goes on, folk of the place have troubles of their own: now and then one of them asks unasked. Chris
@@ -5097,7 +5186,8 @@ namespace
     void SideChance(Player* p, JPlayer& jp)
     {
         time_t now = GameTime::GetGameTime().count();
-        if (!g_cfg.sideChance || jp.state != S_ACTIVE || now < jp.nextSide || SidesInUse(jp) >= g_cfg.maxSides || (jp.prep && !jp.prepReady))
+        uint32 const spurned = now >= jp.nextAtone ? Spurned(p, jp) : 0;
+        if ((!g_cfg.sideChance && !spurned) || jp.state != S_ACTIVE || now < jp.nextSide || SidesInUse(jp) >= g_cfg.maxSides || (jp.prep && !jp.prepReady))
             return;
         if (!p->IsAlive() || p->IsInCombat() || p->IsMounted() || p->GetMap()->Instanceable() || p->IsBeingTeleported())
             return;
@@ -5107,14 +5197,16 @@ namespace
             return;
         }
         jp.nextSide = now + 60;
-        if (Rand(1, 100) > g_cfg.sideChance)
+        if (Rand(1, 100) > (spurned ? std::max<uint32>(50, g_cfg.sideChance) : g_cfg.sideChance))
             return;
         Creature* who = FindGiver(p, jp.q.giver, jp.recentGivers);
         if (!who || who->GetEntry() == jp.q.ender || who->GetEntry() == jp.q.giver)
             return;
-        if (StartSide(p, jp, who, 255, ""))
+        if (StartSide(p, jp, who, 255, "", spurned))
         {
             jp.nextSide = now + g_cfg.sideMinutes * MINUTE;
+            if (spurned)
+                jp.nextAtone = now + 15 * MINUTE;
             jp.recentGivers.push_back(who->GetEntry());
         }
     }
@@ -6258,6 +6350,11 @@ public:
                     CoaChatBridge::Record(player, q.giver, deed, 3);
                 PersonalLetters_TaskDone(player, q.giver, q.giverKey, whom, q.title, q.objective);
                 AddRenown(player, 8);
+                if (q.atone)
+                {
+                    CoaChatBridge::Record(player, 0, std::string(player->GetName()) + " did " + FactionName(q.atone) + " a good turn to make amends: " + q.objective, 5);
+                    ChatHandler(player->GetSession()).SendSysMessage("|cffe6c35c[Journey]|r Word of it goes to " + FactionName(q.atone) + ".");
+                }
                 ReleaseSide(it->second, it->first, q.shell);
                 SaveSides(it->first, it->second);
                 return;
