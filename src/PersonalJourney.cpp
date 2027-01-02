@@ -3603,8 +3603,8 @@ namespace
             uint32 at = std::min<uint32>(s.mains, uint32(steps.size()) - 1);
             o << "The act's stations: ";
             for (size_t i = 0; i < steps.size(); ++i)
-                o << (i ? " > " : "") << steps[i] << (i < at ? " (behind them)" : i == at ? " (NOW)" : "");
-            o << "\n";
+                o << (i ? " > " : "") << steps[i] << (role == 3 || i < at ? " (behind them)" : i == at && role == 1 ? " (NOW)" : "");
+            o << "\n";   // at the climax all of them are behind: its fight is the task, not a station that may be a talk
         }
         if (!s.situation.empty())
             o << "How things stand now, after what the hero has done so far: " << Tail(s.situation, 600) << "\n";
@@ -3620,7 +3620,8 @@ namespace
                    " not go alone if it is more than one can do. The DONE lines close the saga.\n");
         else if (role == 3)
             o << "This task is the act's climax, its last station: the decisive blow against the act's trouble here, through"
-                 " the targets below, the end of this act. Make it feel like that.\n";
+                 " the targets below, the end of this act. It is a fight to the death with the one named below: TEXT and OBJECTIVE name"
+                 " them and send the hero to fight them, never to speak with, question or find someone else. Make it feel like that.\n";
         else if (role == 2)
             o << "This task is an everyday need of this place, but one that comes of how things stand now (what the trouble has"
                  " cost, broken or made short): not a station of the act, yet part of the same story.\n";
@@ -3933,6 +3934,30 @@ namespace
         jp.nextTry = GameTime::GetGameTime().count() + 5;
     }
 
+    // Do these words (small letters) send the hero to speak with someone?
+    bool AsksToTalk(std::string const& words)
+    {
+        for (char const* ask : { "speak with", "speak to the", "talk to", "talk with", "question the", "interrogate", "seek out the wounded",
+                                 "confront the wounded", "find the wounded", "meet with", "seek counsel" })
+            if (words.find(ask) != std::string::npos)
+                return true;
+        return false;
+    }
+
+    // Do these words (small letters) name this foe: in full, or by a first name none of his band bears ("Grik'nir")?
+    bool Names(std::string const& words, Choice const& c)
+    {
+        std::string n = Lower(c.name.substr(0, std::min(c.name.find(" <"), c.name.find(", "))));
+        if (n.empty() || words.find(n) != std::string::npos)
+            return true;
+        std::string const first = n.substr(0, n.find(' '));
+        if (first.size() < 4 || first.size() == n.size() || words.find(first) == std::string::npos)
+            return false;
+        return std::none_of(c.set.foes.begin(), c.set.foes.end(), [&](uint32 e)
+            { return e != c.entry && Lower(CreatureName(e)).find(first) != std::string::npos; }) &&
+            first != "captain" && first != "chief" && first != "lord" && first != "lady" && first != "elder" && first != "young" && first != "great";
+    }
+
     // Is this the act's own name (kept for its climax), or that of one of the last tasks? Four in a row were called
     // "Stolen Tomes" like their act, and what came of each is kept by its title.
     bool TitleTaken(Player* p, JPlayer const& jp, std::string const& title)
@@ -4174,6 +4199,22 @@ namespace
             }
             whole = jp.pMixed ? named >= std::min<size_t>(2, jp.pChoices.size()) : named >= 1;
         }
+        // one foe to bring down: the words must name him and nobody else will do. "Speak with the wounded scout" was the
+        // errand once, while the realm wanted a troll dead.
+        if (whole && (jp.q.type == J_BOUNTY || jp.q.type == J_DUNGEON))
+        {
+            std::string const body = Lower(q.text + " " + q.objective);
+            whole = std::any_of(jp.pChoices.begin(), jp.pChoices.end(), [&](Choice const& ch) { return Names(body, ch); });
+            if (!whole)
+                LOG_INFO("module", "Personal Journey: the quest \"{}\" for {} did not name its foe ({}): written anew.", q.title,
+                         p->GetName(), jp.pChoices.empty() ? "-" : jp.pChoices.front().name);
+        }
+        // only a word to carry ends in a talk: a hunt, a gathering or a look at a place must not ask for one
+        if (whole && jp.q.type != J_TALK && AsksToTalk(Lower(q.text + " " + q.objective)))
+        {
+            LOG_INFO("module", "Personal Journey: the quest \"{}\" for {} asked for a talk where there is none: written anew.", q.title, p->GetName());
+            whole = false;
+        }
         // a model can lose the thread: words of another language, a phrase over and over, a text cut off mid-word
         if (whole && (Garbled(q.text) || Garbled(q.objective) || Garbled(q.done)))
         {
@@ -4189,6 +4230,8 @@ namespace
             std::string again = jp.pPrompt + "Your last answer could not be used. Reply with the JSON object only, every"
                                              " field filled - and tell of the creatures,"
                                              " people or places listed above by their names, no others; each speaker says I, never their own name.\n";
+            if (jp.q.type != J_TALK)
+                again += " Nobody is to be spoken with or questioned in this task: say in TEXT and OBJECTIVE what is to be done to the targets listed.\n";
             // the realm's next model first: the one that just wrote garbage would likely do it again
             if (CoaChatBridge::GenerateJsonElsewhere(again, g_cfg.maxTokens, QuestSchema, [guid, gen](bool ok2, std::string const& t2)
                 {
@@ -4335,6 +4378,20 @@ namespace
             q.target = c.set.kind == 2 ? CreditVillain : CreditBand;
             q.count = c.set.kind == 2 ? 1 : Rand(6, 10);
             q.target2 = q.count2 = q.target3 = q.count3 = 0;
+        }
+        // what the quest log shows says whom to fight
+        if ((q.type == J_BOUNTY || q.type == J_DUNGEON) && !q.objective.empty() && !Names(Lower(q.objective), c))
+            q.objective = "Slay " + c.name.substr(0, c.name.find(" <")) + (q.type == J_BOUNTY ? " near " + c.where : std::string()) + ".";
+        else if (q.type == J_KILL && !jp.pMixed && !q.objective.empty())
+        {
+            // a hunt may say "wolves" or "the whelps": one longer word of the name is enough
+            std::string const low = Lower(q.objective);
+            bool told = false;
+            std::istringstream words(Lower(c.name));
+            for (std::string w; words >> w;)
+                told = told || (w.size() >= 4 && low.find(w.substr(0, w.size() - 1)) != std::string::npos) || (w.size() == 3 && low.find(w) != std::string::npos);
+            if (!told)
+                q.objective = "Slay " + c.name + " near " + c.where + ".";
         }
         // a number the words made up must not quarrel with the count the game shows
         if (q.type == J_KILL || q.type == J_COLLECT || q.type == J_PVP)
