@@ -4939,10 +4939,15 @@ namespace
         fut->lastGiver = 0;
         fut->q = JQuest();
         g_at = now.endAt;
-        // someone else near takes the story up, not always the one the hero hands this task to (Chris, 2 Jan 2027)
+        // now and then someone else near takes the story up: a row of tasks from the same hands is fine, but not for ever, or the
+        // hero is known to a few alone (Chris, 2 Jan 2027). The longer the row, the likelier; never more than four
+        uint32 row = 0;
+        for (size_t i = jp.recentGivers.size(); i-- > 0 && jp.recentGivers[i] == now.ender;)
+            ++row;
+        bool const handOver = row >= 4 || Rand(1, 100) <= (row <= 1 ? 20u : row == 2 ? 40u : 65u);
         std::string name = gt->Name;
         ObjectGuid whoGuid;
-        if (now.type != J_TALK && !fut->arcLen && p->GetMapId() == now.endAt.map && p->GetDistance2d(now.endAt.x, now.endAt.y) < 30.0f)
+        if (handOver && now.type != J_TALK && !fut->arcLen && p->GetMapId() == now.endAt.map && p->GetDistance2d(now.endAt.x, now.endAt.y) < 30.0f)
             if (Creature* other = FindGiver(p, now.ender, jp.recentGivers); other && other->GetEntry() != now.ender)
             {
                 MakeGiver(other);
