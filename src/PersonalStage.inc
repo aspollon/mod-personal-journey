@@ -418,6 +418,57 @@
             s.over = true;
     }
 
+    // What fell in the world near a hero whose task asks for its kind: "Frostmane Troll Whelps" are all of that name, the
+    // ones that live there as well as the band set out for the task (Chris, 2 Jan 2027: the whelps of the valley did not
+    // count), and every variant of a creature the game keeps under several numbers. Noted in the maps' threads, counted here.
+    struct Fallen { ObjectGuid::LowType by; ObjectGuid guid; uint32 entry; uint16 map; float x, y; };
+    std::mutex g_fallenLock;
+    std::vector<Fallen> g_fallen;
+
+    void FallenCount()
+    {
+        std::vector<Fallen> fell;
+        {
+            std::lock_guard<std::mutex> lock(g_fallenLock);
+            fell.swap(g_fallen);
+        }
+        for (Fallen const& f : fell)
+        {
+            Player* by = ObjectAccessor::FindPlayerByLowGUID(f.by);
+            CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(f.entry);
+            if (!by || !t)
+                continue;
+            for (auto const& [shell, l] : g_lent)
+            {
+                Quest const* quest = sObjectMgr->GetQuestTemplate(shell);
+                if (!quest || l.holders.empty())
+                    continue;
+                for (uint32 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
+                {
+                    int32 const want = quest->RequiredNpcOrGo[i];
+                    if (want <= 0 || uint32(want) == f.entry || uint32(want) == CreditVillain)
+                        continue;   // its own number counts by itself
+                    bool same = false;
+                    if (uint32(want) == CreditBand)
+                    {
+                        auto s = g_stages.find(shell);
+                        if (s == g_stages.end() || s->second.mobs.count(f.guid))
+                            continue;   // one of the band set out is counted by StageUpdate
+                        same = std::any_of(s->second.set.foes.begin(), s->second.set.foes.end(), [&](uint32 e) { return e == f.entry || CreatureName(e) == t->Name; });
+                    }
+                    else
+                        same = t->KillCredit[0] != uint32(want) && t->KillCredit[1] != uint32(want) && CreatureName(uint32(want)) == t->Name;
+                    if (!same)
+                        continue;
+                    for (ObjectGuid::LowType h : l.holders)
+                        if (Player* p = ObjectAccessor::FindPlayerByLowGUID(h); p && p->IsInWorld() && p->GetMapId() == f.map &&
+                            p->GetDistance2d(f.x, f.y) < 100.0f && (p == by || p->IsInSameGroupWith(by)))
+                            p->KilledMonsterCredit(uint32(want));
+                }
+            }
+        }
+    }
+
     void StageUpdate()
     {
         time_t now = GameTime::GetGameTime().count();

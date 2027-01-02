@@ -458,12 +458,18 @@ namespace
         FolkCheck check{ p, g_cfg.offerRadius };
         Acore::CreatureListSearcher<FolkCheck> searcher(p, found, check);
         Cell::VisitObjects(p, searcher, g_cfg.offerRadius);
+        // never the same hands twice running while anyone else stands near, and those of the last few only when all have asked
+        auto last = [&](Creature const* c) { return c->GetEntry() == avoid; };
+        auto recent = [&](Creature const* c) { return last(c) || std::find(recentGivers.begin(), recentGivers.end(), c->GetEntry()) != recentGivers.end(); };
+        if (!std::all_of(found.begin(), found.end(), recent))
+            found.remove_if(recent);
+        else if (!std::all_of(found.begin(), found.end(), last))
+            found.remove_if(last);
         std::vector<std::pair<Creature*, uint32>> pick;
         uint32 total = 0;
         for (Creature* c : found)
         {
-            bool recent = c->GetEntry() == avoid || std::find(recentGivers.begin(), recentGivers.end(), c->GetEntry()) != recentGivers.end();
-            uint32 w = (c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) ? 30 : 20) / (recent ? 10 : 1);
+            uint32 w = c->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER) ? 30 : 20;
             w = w * 30 / std::max<uint32>(10, uint32(p->GetDistance(c)));   // the nearer, the likelier
             pick.emplace_back(c, std::max<uint32>(1, w));
             total += std::max<uint32>(1, w);
@@ -2943,7 +2949,16 @@ namespace
                     own = t.route;
                 else if (e)
                     own = e->lands;
-                std::vector<Villain const*> v = VillainsFor(p, lands, t.used, own);
+                // a villain met by any character of this account is known: a hero made anew meets another (Chris, 2 Jan 2027)
+                std::string known;
+                if (QueryResult k = CharacterDatabase.Query("SELECT `villain` FROM `account_personal_journey_villain` WHERE `account` = {} ORDER BY `at` DESC LIMIT 40",
+                                                            p->GetSession()->GetAccountId()))
+                    do
+                        known += std::to_string(k->Fetch()[0].Get<uint32>()) + ",";
+                    while (k->NextRow());
+                std::vector<Villain const*> v = VillainsFor(p, lands, (t.used.empty() ? std::string(",") : t.used) + known, own);
+                if (v.empty())
+                    v = VillainsFor(p, lands, t.used, own);
                 if (!v.empty())
                 {
                     o << "Who stands behind the trouble: choose ONE of these, who really live in the world (villain_pick is the number), the one who makes the"
@@ -3396,6 +3411,9 @@ namespace
                         if (Lower(s.villain).find(Lower(CreatureName(t.villain)).substr(0, 5)) == std::string::npos)
                             s.villain = CreatureName(t.villain) + ": " + s.villain;
                     }
+                    if (t.villain)
+                        CharacterDatabase.Execute("REPLACE INTO `account_personal_journey_villain` (`account`, `villain`, `at`) VALUES ({}, {}, {})",
+                                                  p->GetSession()->GetAccountId(), t.villain, uint32(GameTime::GetGameTime().count()));
                     if (t.villain)
                         t.used = (t.used.empty() ? "," : t.used) + std::to_string(t.villain) + ",";
                     while (std::count(t.used.begin(), t.used.end(), ',') > 12)
@@ -4203,6 +4221,11 @@ namespace
         if (storyEnds)
             jp.arcLen = 2;   // the last chapter is out
         jp.recent.push_back(c.entry);
+        if (c.source)   // gathering from a creature is fighting it: not hunted next, nor the other way round
+            jp.recent.push_back(c.source);
+        for (uint32 f : c.set.foes)
+            if (f != c.entry)
+                jp.recent.push_back(f);
         if (jp.pMixed)
             for (size_t i = 1; i < jp.pChoices.size(); ++i)
                 jp.recent.push_back(jp.pChoices[i].entry);
@@ -4262,8 +4285,24 @@ namespace
         {
             std::string const who = c.name.substr(0, std::min(c.name.find(" <"), c.name.find(", ")));
             std::string const where = c.where.substr(0, c.where.find(", "));
-            q.title = q.type == J_TALK ? "Word for " + who : q.type == J_KILL || q.type == J_BOUNTY ? "Trouble near " + where :
-                      q.type == J_EXPLORE ? "Eyes on " + who : q.type == J_COLLECT ? who + " Wanted" : q.type == J_DUNGEON ? "The End of " + who : q.title;
+            std::vector<std::string> plain;
+            switch (q.type)
+            {
+                case J_TALK: plain = { "Word for " + who, "A Message to " + who, who + " Must Know" }; break;
+                case J_KILL:
+                case J_BOUNTY: plain = { "Trouble near " + where, "No Peace at " + where, "A Stand at " + where, "The Threat to " + where, "Blades for " + where }; break;
+                case J_EXPLORE: plain = { "Eyes on " + who, "What Stirs at " + who, "The Way to " + who }; break;
+                case J_COLLECT: plain = { who + " Wanted", "In Need of " + who, "What We Lack" }; break;
+                case J_DUNGEON: plain = { "The End of " + who }; break;
+                default: break;
+            }
+            if (!plain.empty())   // one not had before, where there is one
+            {
+                size_t const from = Rand(0, uint32(plain.size()) - 1);
+                for (size_t i = 0; i < plain.size(); ++i)
+                    if (q.title = plain[(from + i) % plain.size()]; !TitleTaken(p, jp, q.title))
+                        break;
+            }
             if (q.title.size() > 60)
                 q.title.resize(60);
         }
@@ -4309,11 +4348,18 @@ namespace
             return out;
         }
         std::string const foe = s.acts.empty() ? "" : Lower(s.acts.front().foe);
+        // the very name first: "Frostmane Troll Whelp" also holds the name "Frostmane Troll", which is somebody else
+        size_t best = 0;
         if (foe.size() >= 4)
             for (auto const& [entry, n] : g_preyCount)
                 if (n >= 3)
-                    if (std::string const name = Lower(CreatureName(entry)); name.size() >= 4 && (name == foe || foe == name + "s" || foe.find(name) != std::string::npos))
+                    if (std::string const name = Lower(CreatureName(entry)); name.size() >= 4 && name.size() >= best && foe.find(name) != std::string::npos)
+                    {
+                        if (name.size() > best)
+                            out.clear();
+                        best = name.size();
                         out.push_back(entry);
+                    }
         if (out.empty())
             if (Villain const* v = VillainOf(t.villain))
                 out = v->band;
@@ -4326,11 +4372,26 @@ namespace
         return t && t->type == CREATURE_TYPE_BEAST;
     }
 
-    // A band of the act's foes set out within reach, where none live; kind 0 when there is no fit ground.
-    Choice BandNearby(Player* p, Saga const& s)
+    bool Had(JPlayer const& jp, uint32 entry) { return std::find(jp.recent.begin(), jp.recent.end(), entry) != jp.recent.end(); }
+
+    // A band of the act's foes set out within reach, where none live; kind 0 when there is no fit ground. Not those the hero
+    // has just fought: then others who follow the same villain, and nobody when all of them have had their turn (unless the
+    // task cannot do without: again).
+    Choice BandNearby(Player* p, Saga const& s, JPlayer const& jp, bool again = false)
     {
         Choice c;
         std::vector<uint32> foes = StoryFoes(s);
+        std::vector<uint32> const all = foes;
+        auto had = [&](uint32 e) { return Had(jp, e); };
+        foes.erase(std::remove_if(foes.begin(), foes.end(), had), foes.end());
+        if (foes.empty() && s.plot.side >= 0)
+            if (Villain const* v = VillainOf(s.plot.villain))
+            {
+                foes = v->band;
+                foes.erase(std::remove_if(foes.begin(), foes.end(), had), foes.end());
+            }
+        if (foes.empty() && again)
+            foes = all;
         if (foes.empty())
             return c;
         Prey const* at = CampSpot(p, 180.0f, 900.0f);
@@ -4343,7 +4404,10 @@ namespace
         c.where = PlaceOf(at->map, at->x, at->y, at->z);
         c.set.kind = 1;
         c.set.map = at->map; c.set.x = at->x; c.set.y = at->y; c.set.z = at->z;
-        c.set.foes = foes.size() > 3 ? std::vector<uint32>(foes.begin(), foes.begin() + 3) : foes;
+        // one kind of foe, the one the task names: the hero must know whom to fight
+        for (uint32 e : foes)
+            if (CreatureName(e) == c.name && c.set.foes.size() < 3)
+                c.set.foes.push_back(e);
         c.set.name = c.name;
         return c;
     }
@@ -4416,7 +4480,7 @@ namespace
             {
                 kinds[J_TALK].clear();
                 if (kinds[J_BOUNTY].empty() && kinds[J_DUNGEON].empty() && kinds[J_KILL].empty() && !s.acts.empty())
-                    if (Choice c = BandNearby(p, s); c.set.kind)
+                    if (Choice c = BandNearby(p, s, jp, true); c.set.kind)
                         kinds[J_KILL] = { c };
                 jp.pWant = !kinds[J_BOUNTY].empty() ? uint8(J_BOUNTY) : !kinds[J_DUNGEON].empty() ? uint8(J_DUNGEON) : uint8(J_KILL);
             }
@@ -4497,18 +4561,32 @@ namespace
         // a step: the act's foes, near or set out around; to scout, to gather from them, seldom a word to carry
         std::vector<uint32> const foes = StoryFoes(s);
         auto ours = [&](uint32 e) { return std::find(foes.begin(), foes.end(), e) != foes.end(); };
-        std::vector<Choice> around;
+        std::vector<Choice> around;   // never the ones just fought: an act is no row of the same hunt
         for (Choice const& c : kinds[J_KILL])
-            if (ours(c.entry))
+            if (ours(c.entry) && !Had(jp, c.entry))
                 around.push_back(c);
         std::vector<Choice> carried;
         for (Choice const& c : kinds[J_COLLECT])
-            if (ours(c.source))
+            if (ours(c.source) && !Had(jp, c.source))
                 carried.push_back(c);
         if (around.empty() && !foes.empty())
-            if (Choice c = BandNearby(p, s); c.set.kind)
+            if (Choice c = BandNearby(p, s, jp); c.set.kind)
                 around.push_back(c);
-        if (!around.empty())
+        bool const look = !kinds[J_EXPLORE].empty() || !kinds[J_TALK].empty();
+        bool const fought = !jp.lastTypes.empty() && (jp.lastTypes.back() == J_KILL || jp.lastTypes.back() == J_BOUNTY || jp.lastTypes.back() == J_DUNGEON);
+        if (around.empty() || (fought && look && Rand(1, 100) <= 75))
+        {
+            // after a fight, or when this act's foes have had their turn, the trail goes on otherwise: a look ahead, a word to
+            // someone, something taken from foes not fought yet; only where none of that can be had, what else lives here
+            if (look || !carried.empty())
+            {
+                kinds[J_KILL].clear();
+                kinds[J_COLLECT] = carried;
+                kinds[J_BOUNTY].clear();
+                kinds[J_DUNGEON].clear();
+            }
+        }
+        else
         {
             kinds[J_KILL] = around;
             kinds[J_COLLECT] = carried;
@@ -4575,7 +4653,7 @@ namespace
             auto& k = kinds[t];
             auto seen = [&](Choice const& c)
             {
-                return c.entry == jp.declinedTarget || std::find(jp.recent.begin(), jp.recent.end(), c.entry) != jp.recent.end();
+                return c.entry == jp.declinedTarget || Had(jp, c.entry) || (c.source && Had(jp, c.source));
             };
             std::vector<Choice> fresh;
             for (Choice const& c : k)
@@ -4586,6 +4664,18 @@ namespace
             {
                 k = fresh;
                 anyFresh = true;
+            }
+            else if (k.size() > 1)   // all of them seen: the one longest ago
+            {
+                auto age = [&](Choice const& c)
+                {
+                    size_t at = 0;
+                    for (size_t i = 0; i < jp.recent.size(); ++i)
+                        if (jp.recent[i] == c.entry || (c.source && jp.recent[i] == c.source))
+                            at = i + 1;
+                    return at;
+                };
+                k = { *std::min_element(k.begin(), k.end(), [&](Choice const& a, Choice const& b) { return age(a) < age(b); }) };
             }
         }
         for (uint8 t = 0; t < J_TYPES; ++t)   // a kind of work with only old targets waits while another has new ones
@@ -4623,7 +4713,7 @@ namespace
         if (story)
             fixedTalk = StoryTargets(p, jp, gt, kinds);
         else if (jp.pRole == 2 && kinds[J_KILL].empty() && kinds[J_COLLECT].empty() && kinds[J_EXPLORE].empty())
-            if (Choice c = BandNearby(p, g_sagas[p->GetGUID().GetCounter()]); c.set.kind)
+            if (Choice c = BandNearby(p, g_sagas[p->GetGUID().GetCounter()], jp, kinds[J_TALK].empty()); c.set.kind)
                 kinds[J_KILL] = { c };
         if (jp.pCraftAsked)   // a talk asked the hero to make something of their trade
         {
@@ -4849,12 +4939,27 @@ namespace
         fut->lastGiver = 0;
         fut->q = JQuest();
         g_at = now.endAt;
-        if (Plan(p, *fut, gt, gt->Name, ObjectGuid::Empty).empty())
+        // someone else near takes the story up, not always the one the hero hands this task to (Chris, 2 Jan 2027)
+        std::string name = gt->Name;
+        ObjectGuid whoGuid;
+        if (now.type != J_TALK && !fut->arcLen && p->GetMapId() == now.endAt.map && p->GetDistance2d(now.endAt.x, now.endAt.y) < 30.0f)
+            if (Creature* other = FindGiver(p, now.ender, jp.recentGivers); other && other->GetEntry() != now.ender)
+            {
+                MakeGiver(other);
+                gt = other->GetCreatureTemplate();
+                name = CoaChatBridge::NpcName(other);
+                whoGuid = other->GetGUID();
+                g_at = OriginAt(other->GetMapId(), other->GetPositionX(), other->GetPositionY(), other->GetPositionZ());
+            }
+        fut->recentGivers.push_back(gt->Entry);
+        while (fut->recentGivers.size() > 4)
+            fut->recentGivers.pop_front();
+        if (Plan(p, *fut, gt, name, whoGuid).empty())
         {
             LOG_INFO("module", "Personal Journey: nothing to prepare for {} around {} ({}).", p->GetName(), gt->Name, AreaName(now.endAt.zone));
             return;
         }
-        LOG_INFO("module", "Personal Journey: the next task for {} is being written for {} ({}).", p->GetName(), gt->Name, AreaName(now.endAt.zone));
+        LOG_INFO("module", "Personal Journey: the next task for {} is being written for {} ({}).", p->GetName(), name, AreaName(now.endAt.zone));
         fut->q.type = fut->lastType;
         uint32 gen = ++jp.genId;
         jp.prep = fut;
@@ -5227,6 +5332,8 @@ namespace
         jp.q = JQuest();
         jp.q.type = fut->q.type;
         jp.lastType = fut->lastType;
+        jp.lastTypes = fut->lastTypes;
+        jp.recentGivers = fut->recentGivers;
         jp.declinedType = 255;
         jp.declinedTarget = 0;
         jp.pGiver = fut->pGiver;
@@ -5264,6 +5371,7 @@ namespace
     {
         SagaUpdate();
         EventUpdate();
+        FallenCount();
         StageUpdate();
         WorldUpdate();
         SkyUpdate();
@@ -6263,7 +6371,20 @@ class PersonalJourneyFoes : public UnitScript
 {
 public:
     PersonalJourneyFoes() : UnitScript("PersonalJourneyFoes", true, { UNITHOOK_ON_DAMAGE, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN,
-                                                                      UNITHOOK_MODIFY_PERIODIC_DAMAGE_AURAS_TICK }) { }
+                                                                      UNITHOOK_MODIFY_PERIODIC_DAMAGE_AURAS_TICK, UNITHOOK_ON_UNIT_DEATH }) { }
+
+    // whoever was hunted counts by their name, not only those set out for the task: see FallenCount
+    void OnUnitDeath(Unit* unit, Unit* /*killer*/) override
+    {
+        Creature* c = unit && g_cfg.enabled ? unit->ToCreature() : nullptr;
+        if (!c || c->IsPet() || c->IsControlledByPlayer() || c->GetMap()->Instanceable())
+            return;
+        Player* by = c->GetLootRecipient();
+        if (!by || (by->GetSession()->IsBot() && !by->GetGroup()))
+            return;
+        std::lock_guard<std::mutex> lock(g_fallenLock);
+        g_fallen.push_back({ by->GetGUID().GetCounter(), c->GetGUID(), c->GetEntry(), uint16(c->GetMapId()), c->GetPositionX(), c->GetPositionY() });
+    }
 
     static bool Find(Unit const* u, StoryFoe& f)
     {
