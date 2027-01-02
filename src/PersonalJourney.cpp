@@ -3090,6 +3090,26 @@ namespace
         "sky (the weather itself turns: storm, fog, black rain or an endless night over the land), "
         "peace (the foe keeps away from here for a while)";
 
+    // Is this people part of what is told (small letters)?
+    bool Concerned(std::string const& faction, std::string const& told)
+    {
+        static std::vector<std::pair<char const*, std::vector<char const*>>> const peoples = {
+            { "stormwind", { "stormwind", " human", "alliance" } }, { "ironforge", { "ironforge", " dwar", "alliance" } },
+            { "darnassus", { "darnassus", "night el", "kaldorei", "alliance" } }, { "gnomeregan", { "gnom", "alliance" } },
+            { "exodar", { "exodar", "draenei", "alliance" } }, { "orgrimmar", { "orgrimmar", " orc", "horde" } },
+            { "thunder bluff", { "thunder bluff", "tauren", "horde" } }, { "undercity", { "undercity", "forsaken", "horde" } },
+            { "darkspear", { "darkspear", "horde" } }, { "silvermoon", { "silvermoon", "blood el", "sin'dorei", "horde" } } };
+        std::string const f = Lower(faction);
+        for (auto const& [name, words] : peoples)
+            if (f.find(name) != std::string::npos)
+                return std::any_of(words.begin(), words.end(), [&](char const* w) { return told.find(w) != std::string::npos; });
+        std::istringstream in(f);
+        for (std::string w; in >> w;)
+            if (w.size() >= 5 && told.find(w.substr(0, w.size() - 1)) != std::string::npos)
+                return true;
+        return false;
+    }
+
     void AskChoice(Player* p, Saga& s, Act const& done, std::string const& how, bool mid = false, std::string const& teller = "", uint8 turn = 0)
     {
         Plot& t = s.plot;
@@ -3143,7 +3163,8 @@ namespace
              " hero's earlier choices, that earlier choice in a few words; otherwise empty. faction_a and faction_b: the name of a"
              " faction of Azeroth that would think better of the hero for that way - and worse for the other - (Stormwind, Ironforge, Darnassus, Gnomeregan"
              " Exiles, Orgrimmar, Thunder Bluff, Undercity, Darkspear Trolls, Argent Dawn, Cenarion Circle, Bloodsail Buccaneers,"
-             " Ravenholdt ...), or empty.\n"
+             " Ravenholdt ...), or empty. Only a people who have a part in the scene and care how it goes; where nobody of"
+             " another people is concerned, leave it empty: troubles of one valley do not touch a city across the sea.\n"
              "consequence_a and consequence_b: what really comes of each way, ONE word from this list, the two different where you can: " << Consequences << ".\n"
              "spurned_letter: if the consequence of a way is letter, feud or hunters: what those turned down write to the hero afterwards, three or four"
              " sentences in the first person, angry, hurt or cold; otherwise empty. One JSON object.";
@@ -3356,6 +3377,15 @@ namespace
                 {
                     s.factionA = FactionName(s.plot.faction);
                     s.factionB.clear();
+                }
+                else
+                {
+                    // help for a dwarf scout in a dwarf valley cost standing in Orgrimmar, which had no part in it at all
+                    // (Chris, 2 Jan 2027): only a people the scene speaks of thinks better or worse of the hero
+                    std::string const told = Lower(scene + " " + s.question + " " + s.optA + " " + s.optB);
+                    for (std::string* f : { &s.factionA, &s.factionB })
+                        if (!f->empty() && !Concerned(*f, told))
+                            f->clear();
                 }
                 bool const again = d.ok && !s.optA.empty() && !s.optB.empty() && !s.plot.weight && SameDilemma(s, s.optA, s.optB);
                 if (again && !s.choiceRetried && !s.choicePrompt.empty())
