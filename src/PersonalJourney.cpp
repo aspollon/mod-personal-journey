@@ -1223,6 +1223,18 @@ namespace
         return s.str();
     }
 
+    // Words (small letters) about somebody who would have to stand somewhere and does not: the realm sets out foes, never a
+    // wounded scout. One came out of nowhere in a choice, and the whole tale was spoiled (Chris, 2 Jan 2027).
+    bool AboutNobody(std::string const& words)
+    {
+        for (char const* who : { "wounded", "captive", "captured", "prisoner", "survivor", "hostage", "caravan", "eyewitness", "informant", "witness",
+                                 "trembling", "frightened guard", "dying", "injured", "lost scout", "the scout who", "refugee", "interrogat", "question the",
+                                 "lieutenant" })
+            if (words.find(who) != std::string::npos)
+                return true;
+        return false;
+    }
+
     std::string BuildPrompt(Player* p, JPlayer const& jp, CreatureTemplate const* t, std::string const& giverName, uint8 type,
                             std::vector<Choice> const& choices)
     {
@@ -1231,7 +1243,9 @@ namespace
              " voice, no game terms like 'quest', 'level' or 'XP'.\n";
         s << TaskContext(p, jp, t, giverName) << TaskMenu(jp, type, choices);
         s << "Speak only of the creatures and places in this list, as what they are (the kind in brackets, the names given):"
-             " never turn them into something else and never add monsters, crypts, tombs or ruins the list does not name.\n";
+             " never turn them into something else and never add monsters, crypts, tombs or ruins the list does not name."
+             " The hero will look for everyone you mention: so nobody who waits out there to be met, helped, freed or heard (a wounded scout,"
+             " a captive, a survivor) unless the list names them. Nobody such exists.\n";
         if (type == J_EXPLORE)
             s << "Nothing needs to be fought or gathered there: the hero only goes, looks and comes back. Do not ask the hero to"
                  " slay, clear or collect anything.\n";
@@ -2142,6 +2156,7 @@ namespace
         bool planning = false, deciding = false;
         std::string choicePrompt;      // kept for one more try, should the choice only repeat an earlier one
         bool choiceRetried = false;
+        bool told = false;             // the choice is told by the one the task was handed in to: nobody else may be there
         bool midAsked = false;         // one choice inside an act at most (not kept over a restart)
         bool mid = false;              // the choice being written is one inside an act
         bool chose = false;            // a choice was just made: the next task is a plain one, not two ways again
@@ -3053,11 +3068,14 @@ namespace
              " shapes how folk meet them and why they are the one asked. Let the saga be about this hero, not about any hero.\n"
              "Each act: a title; its goal (what must be done and why, one sentence); its foe (one kind of creature from the villain's band or from"
              " the creatures named above, by its exact name); where it plays (one land from the list, by its name); its steps (three or four stations,"
-             " each following from the one before, things the hero can really do: seek someone out, scout a place, fight a band, gather what it carries,"
-             " stand in a battle - the last one a fight against its strongest; \" > \" between them); its situation (who suffers, what is short, what"
+             " each following from the one before, ONLY of these kinds, because nothing else can happen in this world: fight the act's foe, go and look at a"
+             " place, gather what the foe carries, bring word to someone who lives there - the last one always a fight; \" > \" between them. Nobody who"
+             " would have to appear for it: no wounded scout, captive, witness, guard, caravan, messenger or lieutenant - the hero would look for them and"
+             " find no one); its situation (who suffers, what is short, what"
              " threatens, in two sentences); its sky: empty for most acts, or - where the story has a cause for it, a rite, a curse, a battle's eve -"
              " one of: " << SkyWords << ".\n"
-             "Every act needs one great moment a player would tell a friend about: an audience, a betrayal, an ambush, a battle, a bargain.\n"
+             "Every act needs a moment a player would tell a friend about, and it is a fight, a discovery about the foe or a hard choice: never one that needs"
+             " a person who is not in the world.\n"
              "Invent no monsters, tombs or ruins; no game terms.\n"
              "Reply with one JSON object: saga_title, thread, villain, villain_pick, stakes, ally, loose_end, villain_letter"
           << (t.form == P_WEAPON ? ", weapon_name, weapon_line, weapon_power" : "") << ", and for each new act K from 1 to " << want
@@ -3144,12 +3162,18 @@ namespace
             o << "An act has just ended: \"" << done.title << "\". The hero's last deed: " << how << "\n"
                  "Now the hero must make a choice with weight, as in a good roleplaying game: two ways on, both understandable,"
                  " each with a price.\n";
+        // the one the hero stands before is the one the task was handed in to, and nobody else is there
+        bool const told = turn == 0 && !teller.empty();
+        if (turn != 1 && !teller.empty())
+            o << "The hero stands before " << teller << ", a real person of this place, and NOBODY else is there. No one new comes, lies, kneels or waits"
+                 " before the hero: no wounded scout, captive, messenger or survivor. Others are only spoken of, and only as a people or by a name that"
+                 " stands above.\n";
         // the player read only the task: a choice out of nowhere cannot be weighed (Chris, 25 Dec 2026); and the plan is
         // no deed: relics "recovered" and tunnels "cleared" that nobody ever saw (2 Jan 2027)
         o << "Never say the hero saw, met, found, took, carried or did anything that is not in the list of deeds; the hero owns no relic, artifact,"
              " map, book or letter. What is new is told as news or happens now, before the hero's eyes. The choice is about people: whom to trust, help,"
              " spare, warn, follow, betray, or what to risk - never about who shall have some object.\n"
-             "scene: five to eight sentences" << (mid ? ", spoken by " + (teller.empty() ? std::string("the one the hero handed the task to") : teller) +
+             "scene: five to eight sentences" << (told ? ", spoken by " + (teller.empty() ? std::string("the one the hero handed the task to") : teller) +
                                          " in the first person to the hero: the news, who these people are, what they want and what"
                                          " they have done"
                                        : ", speaking to the hero as \"you\": what the last deed has brought about, who"
@@ -3170,6 +3194,7 @@ namespace
              " sentences in the first person, angry, hurt or cold; otherwise empty. One JSON object.";
         t.weight = turn == 1 ? 3000 : 0;
         s.deciding = true;
+        s.told = turn != 1 && !teller.empty();
         s.mid = mid;
         s.askedAt = GameTime::GetGameTime().count();
         s.choicePrompt = o.str();
@@ -3387,13 +3412,19 @@ namespace
                         if (!f->empty() && !Concerned(*f, told))
                             f->clear();
                 }
-                bool const again = d.ok && !s.optA.empty() && !s.optB.empty() && !s.plot.weight && SameDilemma(s, s.optA, s.optB);
+                // somebody lies there whom nobody ever saw: told anew, and if he will not go away, no choice at all
+                bool const nobody = d.ok && s.told && !s.plot.weight && AboutNobody(Lower(s.question + " " + s.optA + " " + s.optB));
+                if (nobody)
+                    LOG_INFO("module", "Personal Journey: a choice for {} brought in somebody who is not there (\"{}\" / \"{}\").", p->GetName(), s.optA, s.optB);
+                bool const again = nobody || (d.ok && !s.optA.empty() && !s.optB.empty() && !s.plot.weight && SameDilemma(s, s.optA, s.optB));
                 if (again && !s.choiceRetried && !s.choicePrompt.empty())
                 {
                     s.choiceRetried = true;
                     ObjectGuid::LowType guid = d.guid;
-                    std::string const prompt = s.choicePrompt + "\nYour first idea was: \"" + s.optA + "\" or \"" + s.optB + "\". That repeats"
-                        " an earlier choice. Think of another matter altogether, with none of those things in it.";
+                    std::string const prompt = s.choicePrompt + "\nYour first idea was: \"" + s.optA + "\" or \"" + s.optB + (nobody ?
+                        "\". It brings in somebody who is not there (wounded, captive, a survivor or the like). Think of a choice between the people and dangers the"
+                        " hero really knows from the list of deeds." : "\". That repeats"
+                        " an earlier choice. Think of another matter altogether, with none of those things in it.");
                     if (CoaChatBridge::GenerateJson(prompt, 1400, ChoiceSchema, [guid](bool ok, std::string const& t)
                         {
                             std::lock_guard<std::mutex> lock(g_sagaLock);
@@ -3616,26 +3647,9 @@ namespace
             o << "People of the hero's tale (one may be the giver's friend, or be spoken of): " << Tail(s.cast, 300) << "\n";
         o << "Now act " << s.actNo << " of " << SagaLen(s) << ": \"" << a.title << "\" - " << a.goal << " (foe: " << a.foe
           << "; where: " << a.where << ").\n";
-        // the act's stations: the main tasks walk them one by one, each growing from what the last one brought
-        std::vector<std::string> steps;
-        for (size_t at = 0; at < a.steps.size();)
-        {
-            size_t e = a.steps.find('>', at);
-            std::string st = a.steps.substr(at, e == std::string::npos ? std::string::npos : e - at);
-            st.erase(0, st.find_first_not_of(" "));
-            st.erase(st.find_last_not_of(" ") + 1);
-            if (!st.empty())
-                steps.push_back(st);
-            at = e == std::string::npos ? a.steps.size() : e + 1;
-        }
-        if (!steps.empty())
-        {
-            uint32 at = std::min<uint32>(s.mains, uint32(steps.size()) - 1);
-            o << "The act's stations: ";
-            for (size_t i = 0; i < steps.size(); ++i)
-                o << (i ? " > " : "") << steps[i] << (role == 3 || i < at ? " (behind them)" : i == at && role == 1 ? " (NOW)" : "");
-            o << "\n";   // at the climax all of them are behind: its fight is the task, not a station that may be a talk
-        }
+        // No stations from the plan here: they were full of captives to question, totems to burn and wounded scouts, and the
+        // texts told of them while the realm wanted something else (Chris, 2 Jan 2027). What really can be done is in the
+        // list of targets; the act's goal, how things stand and the hero's deeds make the tale of it.
         if (!s.situation.empty())
             o << "How things stand now, after what the hero has done so far: " << Tail(s.situation, 600) << "\n";
         o << "The act's foe and place are the story's background. The task's own targets are only those in the list below:"
@@ -3649,15 +3663,15 @@ namespace
                  : ": the hero goes to meet " + CreatureName(t.villain) + " themselves. Name them, say what it was all for, what the hero risks and that they should"
                    " not go alone if it is more than one can do. The DONE lines close the saga.\n");
         else if (role == 3)
-            o << "This task is the act's climax, its last station: the decisive blow against the act's trouble here, through"
+            o << "This task is the act's climax, its last task: the decisive blow against the act's trouble here, through"
                  " the targets below, the end of this act. It is a fight to the death with those named below: TEXT and OBJECTIVE name"
                  " them and send the hero to fight them, never to speak with, question or find someone else. Make it feel like that.\n";
         else if (role == 2)
             o << "This task is an everyday need of this place, but one that comes of how things stand now (what the trouble has"
-                 " cost, broken or made short): not a station of the act, yet part of the same story.\n";
+                 " cost, broken or made short): not a step of the act, yet part of the same story.\n";
         else
-            o << "This task is the act's station marked NOW: it carries the act a step towards its goal; the targets chosen below"
-                 " are where that station plays, so tie them to it.\n";
+            o << "This task carries the act a step towards its goal, by what can be done with the targets below and by nothing else: no captive, totem,"
+                 " ritual, cache, caravan or camp that the list does not name.\n";
         return o.str();
     }
 
@@ -4240,7 +4254,8 @@ namespace
                          p->GetName(), jp.pChoices.empty() ? "-" : jp.pChoices.front().name);
         }
         // only a word to carry ends in a talk: a hunt, a gathering or a look at a place must not ask for one
-        if (whole && jp.q.type != J_TALK && AsksToTalk(Lower(q.text + " " + q.objective)))
+        if (whole && jp.q.type != J_TALK && (AsksToTalk(Lower(q.text + " " + q.objective)) ||
+            (AboutNobody(Lower(q.objective)) && std::none_of(jp.pChoices.begin(), jp.pChoices.end(), [](Choice const& ch) { return AboutNobody(Lower(ch.name)); }))))
         {
             LOG_INFO("module", "Personal Journey: the quest \"{}\" for {} asked for a talk where there is none: written anew.", q.title, p->GetName());
             whole = false;
@@ -6641,6 +6656,7 @@ public:
             { "renown", HandleRenown, SEC_PLAYER, Console::No },
             { "saga",   HandleSaga,   SEC_PLAYER, Console::No },
             { "replan", HandleReplan, SEC_PLAYER, Console::No },
+            { "restart", HandleRestart, SEC_PLAYER, Console::No },
             { "answer", HandleAnswer, SEC_PLAYER, Console::No },
             { "world",  HandleWorld,  SEC_PLAYER, Console::No },
             { "event",  HandleEvent,  SEC_GAMEMASTER, Console::No },
@@ -6877,6 +6893,43 @@ public:
         SaveSaga(p->GetGUID().GetCounter(), s);
         PlanSaga(p, s);
         handler->SendSysMessage("|cffe6c35c[Journey]|r A new saga is being written for you; your deeds so far stay remembered.");
+        return true;
+    }
+
+    // .journey restart: the whole tale from its first line, as for a new hero; the hero keeps level, things and standing
+    static bool HandleRestart(ChatHandler* handler)
+    {
+        JPlayer* jp = Of(handler);
+        if (!jp || !jp->enabled || !g_sc.on)
+            return true;
+        Player* p = handler->GetSession()->GetPlayer();
+        ObjectGuid::LowType const guid = p->GetGUID().GetCounter();
+        Saga& s = g_sagas[guid];
+        if (jp->state == S_ACTIVE)
+        {
+            handler->SendSysMessage("|cffe6c35c[Journey]|r Finish or abandon the task you hold first.");
+            return true;
+        }
+        if (s.planning || s.deciding)
+        {
+            handler->SendSysMessage("|cffe6c35c[Journey]|r Your saga is being written right now; try again in a moment.");
+            return true;
+        }
+        for (Act const& a : s.acts)
+            ClearSky(a.zone);
+        Release(*jp, guid);
+        jp->story.clear();
+        jp->arcGiver = jp->arcStep = jp->arcLen = 0;
+        jp->lastTypes.clear();
+        jp->prep.reset();
+        jp->prepReady = false;
+        jp->nextTry = 0;
+        Save(guid, *jp);
+        s = Saga();
+        SaveSaga(guid, s);
+        PlanSaga(p, s);
+        PlayerAccess::Marks(p);
+        handler->SendSysMessage("|cffe6c35c[Journey]|r Your tale begins anew, from its first line. You keep your level, your things and your standing.");
         return true;
     }
 

@@ -127,6 +127,7 @@ offer, progress and turn-in - in a voice of the speaker's people and sex.
 
 - `.journey on` / `.journey off`: your own journey, or the usual quests.
 - `.journey new`: someone near you thinks of something else (not while you hold a task).
+- `.journey restart`: your tale from its first line, as for a new hero; level, things and standing stay.
 - `.journey status`: where your journey stands.
 - `.journey choose 1|2`, `.journey way 1|2`: answer a saga choice or a giver's two ways without the add-on.
 - `.journey answer <words>`: answer a saga choice in your own words.
