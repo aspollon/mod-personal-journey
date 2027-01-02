@@ -137,6 +137,7 @@ local function Voice(text, name, guid)
 end
 f:HookScript("OnHide", function() if CompanionVoice and CompanionVoice.stop then CompanionVoice.stop() end end)
 
+local repA0, repB0 = "", ""   -- the standing that belongs to the choice shown
 local function Show(q, optA, optB, title, command, from)
   head:SetText(title or "A Choice")
   f.command = command or ".journey choose"
@@ -159,7 +160,7 @@ local function Show(q, optA, optB, title, command, from)
   end
   text:ClearAllPoints(); text:SetPoint("TOP", f, "TOP", 0, -y)
   y = y + Wrap(text, W - 2 * PAD, ask) + 14
-  local reps = command == nil and { repA, repB } or { "", "" }   -- only the saga's choices touch your standing
+  local reps = command == nil and { repA0, repB0 } or { "", "" }   -- only the saga's choices touch your standing
   for i, w in ipairs({ { a, optA }, { b, optB } }) do
     local card, s = w[1], w[2]
     local h = math.max(34, Wrap(card.label, W - 2 * PAD - 48, s) + 20)
@@ -188,6 +189,24 @@ local function Show(q, optA, optB, title, command, from)
   local npc = UnitExists("npc") and UnitName("npc")
   if title and npc and title:find(npc, 1, true) then Voice(said, npc, UnitGUID("npc")) else Voice(said, nil, nil) end
 end
+
+-- A choice never comes up over a task or a talk being read, nor in a fight: it waits until those windows are closed.
+local waiting, waited = nil, 0
+local function Busy()
+  return UnitExists("npc") or UnitExists("questnpc") or UnitAffectingCombat("player") or (QuestFrame and QuestFrame:IsShown())
+      or (GossipFrame and GossipFrame:IsShown()) or (MerchantFrame and MerchantFrame:IsShown()) or (MailFrame and MailFrame:IsShown())
+end
+local later = CreateFrame("Frame")
+later:Hide()
+later:SetScript("OnUpdate", function(self, dt)
+  waited = waited + dt
+  if waited < 1 then return end   -- a full second of quiet: one window often follows another
+  if Busy() then waited = 0 return end
+  self:Hide()
+  local w = waiting
+  waiting = nil
+  if w then Show(w[1], w[2], w[3], nil, nil, w[4]) end
+end)
 
 local question, wayA, wayB, from = "", "", "", ""
 
@@ -277,11 +296,15 @@ ev:SetScript("OnEvent", function(_, _, prefix, msg, _, sender)
   local optA, optB = msg:match("^DECIDE\t([^\t]*)\t(.*)$")
   if optA then
     -- whole options came in pieces; an older realm sends only the short ones here
-    Show(question, wayA ~= "" and wayA or optA, wayB ~= "" and wayB or optB, nil, nil, from)
+    repA0, repB0 = repA, repB
+    waiting, waited = { question, wayA ~= "" and wayA or optA, wayB ~= "" and wayB or optB, from }, 0
+    later:Show()
     question, wayA, wayB, from, repA, repB = "", "", "", "", "", ""
   elseif msg:match("^REPLY\t") then
     Voice(msg:match("^REPLY\t(.*)$"), nil, nil)
   elseif msg == "DECIDED" then
+    waiting = nil
+    later:Hide()
     if f.command ~= ".journey way" then f:Hide() end
   end
 end)

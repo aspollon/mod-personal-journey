@@ -2103,6 +2103,9 @@ namespace
         std::string choicePrompt;      // kept for one more try, should the choice only repeat an earlier one
         bool choiceRetried = false;
         bool midAsked = false;         // one choice inside an act at most (not kept over a restart)
+        bool mid = false;              // the choice being written is one inside an act
+        bool chose = false;            // a choice was just made: the next task is a plain one, not two ways again
+        time_t askedAt = 0;
         time_t retryAt = 0, remindAt = 0;
         uint32 fails = 0;
         Plot plot;                     // the bones the server gives it (character_personal_journey_plot)
@@ -3097,6 +3100,8 @@ namespace
              " sentences in the first person, angry, hurt or cold; otherwise empty. One JSON object.";
         t.weight = turn == 1 ? 3000 : 0;
         s.deciding = true;
+        s.mid = mid;
+        s.askedAt = GameTime::GetGameTime().count();
         s.choicePrompt = o.str();
         s.choiceRetried = false;
         // the window names where the choice comes from (Chris, 25 Dec 2026: news, an act's end, a consequence)
@@ -3267,6 +3272,8 @@ namespace
             {
                 s.deciding = false;
                 s.question = JsonField(text, "question");
+                if (auto j = g_players.find(d.guid); s.mid && j != g_players.end() && j->second.state != S_NONE)
+                    s.question.clear();   // the news comes too late: the next task is on offer already, the choice is dropped
                 std::string scene = JsonField(text, "scene");
                 if (!s.question.empty() && scene.size() >= 40)
                     s.question = scene + "\n\n" + s.question;
@@ -3435,6 +3442,18 @@ namespace
                     Present(p, s);
     }
 
+    // One thing at a time (Chris, 2 Jan 2027: a choice came up over a task not taken yet): while a choice is being written or
+    // waits for the hero, nobody offers the next task. News inside an act does not hold the story up for long, should the
+    // model be slow.
+    bool ChoiceOpen(ObjectGuid::LowType guid)
+    {
+        auto it = g_sagas.find(guid);
+        if (!g_sc.on || it == g_sagas.end())
+            return false;
+        Saga const& s = it->second;
+        return !s.question.empty() || (s.deciding && !(s.mid && GameTime::GetGameTime().count() - s.askedAt > 75));
+    }
+
     // May a task be written now, and which part of the act is it (1 main, 2 local, 3 climax)? 0: not yet.
     uint8 SagaRole(Player* p)
     {
@@ -3557,6 +3576,7 @@ namespace
         if (!s.written && !s.acts.empty())
             Herald(p, "Act " + std::to_string(s.actNo) + ": " + s.acts.front().title);
         ++s.written;
+        s.chose = false;
         if (role == 1)
             ++s.mains;
         if (role == 3)
@@ -3583,7 +3603,8 @@ namespace
         if (s.climaxTitle.empty() || title != s.climaxTitle)
         {
             // inside an act a choice comes now and then, where the deed gives rise to one; the model may decline
-            if (g_sc.decisions && g_sc.midChance && !s.midAsked && s.question.empty() && !s.deciding &&
+            // never in a saga's first act, where the hero is still finding out what it is about
+            if (g_sc.decisions && g_sc.midChance && s.actNo > 1 && !s.midAsked && s.question.empty() && !s.deciding &&
                 Rand(1, 100) <= g_sc.midChance)
             {
                 s.midAsked = true;
@@ -3699,6 +3720,15 @@ namespace
         Follow(p, Lower(follows), down ? down : t.faction, chose);   // before a new saga begins: it is this one's foes that come
         PlanSaga(p, s);
         SaveSaga(p->GetGUID().GetCounter(), s);
+        // the task written ahead knows nothing of the choice: a new one grows out of it
+        s.chose = true;
+        if (auto j = g_players.find(p->GetGUID().GetCounter()); j != g_players.end() && j->second.state == S_NONE)
+        {
+            j->second.prep.reset();
+            j->second.prepReady = false;
+            j->second.takePrepAt = 0;
+            j->second.nextTry = GameTime::GetGameTime().count() + 1;
+        }
         return true;
     }
 
@@ -4707,7 +4737,8 @@ namespace
         if (jp.pHeirloom && !PickHeirloom(p))
             jp.pHeirloom = false;   // nothing left that fits him: an ordinary chapter
         // now and then two ways: another kind of work beside this one (hunting and gathering the same beasts is no choice)
-        if (g_cfg.waysChance && !asked && !jp.pSide && !fixedTalk && !jp.pTravel && !jp.pMixed && !jp.pCraft && jp.pRole != 3 && !jp.pHeirloom &&
+        // (not among a new hero's first two tasks, nor right after a choice: one thing to decide at a time)
+        if (g_cfg.waysChance && jp.finished >= 2 && !g_sagas[p->GetGUID().GetCounter()].chose && !asked && !jp.pSide && !fixedTalk && !jp.pTravel && !jp.pMixed && !jp.pCraft && jp.pRole != 3 && !jp.pHeirloom &&
             (type == J_KILL || type == J_COLLECT || type == J_EXPLORE || type == J_TALK) && Rand(1, 100) <= g_cfg.waysChance)
         {
             std::vector<uint8> other;
@@ -5300,7 +5331,8 @@ namespace
             Player* p = ObjectAccessor::FindPlayerByLowGUID(guid);
             if (!p || !p->IsInWorld())
                 continue;
-            if (jp.takePrepAt && now >= jp.takePrepAt)
+            bool const choosing = ChoiceOpen(guid);
+            if (jp.takePrepAt && now >= jp.takePrepAt && !choosing)
             {
                 jp.takePrepAt = 0;
                 if (jp.state == S_NONE && TakePrepared(p, jp))
@@ -5346,7 +5378,7 @@ namespace
                 }
                 continue;
             }
-            if (jp.state != S_NONE || now < jp.nextTry)
+            if (jp.state != S_NONE || now < jp.nextTry || choosing)
                 continue;
             if (!p->IsAlive() || p->IsInCombat() || p->GetMap()->Instanceable() || p->IsBeingTeleported())
             {

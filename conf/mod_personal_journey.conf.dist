@@ -90,8 +90,8 @@ PersonalJourney.Battlegrounds = 1
 #                     remembers it, and standing moves by Saga.ChoiceWeight (below; ChoiceReputation is no longer used).
 #                     .journey saga shows where it stands. Acts is the most a saga may have; each draws its own length.
 #                     MidActChoice: the chance in percent, after a task inside an act, that a choice grows out of that
-#                     deed (at most one per act; the model leaves it out where no real dilemma fits). 0 = only after
-#                     the climax.
+#                     deed (at most one per act, never in a saga's first; the model leaves it out where no real dilemma
+#                     fits). 0 = only after the climax. While a choice is open nobody offers the next task.
 #                     Plan = 0: the older loose stories (PersonalJourney.Saga below) instead.
 #        Default:     1, 6, 5, 1, 250, 15
 
@@ -286,7 +286,8 @@ PersonalJourney.Travel.After = 5
 #                     giver's talk window tells the trouble, and the two ways stand under it as the giver's tasks,
 #                     named after what the hero would do; taking one is the pick, the other goes away. The pick is
 #                     remembered (in the saga, and by the people around). Not for
-#                     tasks asked for in a talk, journeys, heirlooms or an act's climax. 0 switches it off.
+#                     tasks asked for in a talk, journeys, heirlooms, an act's climax, a hero's first two tasks, or
+#                     right after a choice of the saga. 0 switches it off.
 #        Default:     35
 PersonalJourney.TwoWays.Chance = 35
 
